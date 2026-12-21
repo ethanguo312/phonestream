@@ -9,7 +9,7 @@ from copy import copy
 
 import httpx
 
-from phonestream.models import client, decision, local_decision
+from phonestream.models import client, decision, grounding, local_decision
 from phonestream.perception import ocr
 from phonestream.router.dynamic import DynamicRouter
 from phonestream.router.policy import Privacy, Router
@@ -73,7 +73,7 @@ class Session:
         )
         self.history = []
         self.counts = dict.fromkeys(
-            ["deeplink", "ocr_fast", "decision_fast", "vlm_fast", "vlm_strong"], 0
+            ["deeplink", "ocr_fast", "grounding_fast", "decision_fast", "vlm_fast", "vlm_strong"], 0
         )
         self.first = True
         self.resolved = False
@@ -339,6 +339,14 @@ class Session:
             r"只读|禁止任何操作|(?:不要|禁止|不得)(?:点击|操作)|保持原状|"
             r"\bread[- ]only\b|\bdo not (?:tap|click|interact)\b", self.goal, re.I
         )
+        if self.first and not read_only:
+            visual_target = grounding.single_tap_target(self.goal)
+            if visual_target:
+                located = await grounding.locate(
+                    self.config, self.privacy, visual_target, image, calls=self.model_calls
+                )
+                if located:
+                    return "grounding_fast", located
 
         def conflicts(action):
             return read_only and action["kind"] not in {"finish", "takeover", "wait"}
@@ -529,7 +537,7 @@ class Session:
             )
         if action.get("uncertain"):
             action = {"kind": "wait", "uncertain": True}
-        if route.startswith("vlm") or route == "decision_fast":
+        if route.startswith("vlm") or route in {"decision_fast", "grounding_fast"}:
             current, fresh = await asyncio.gather(
                 asyncio.to_thread(self.device.focus),
                 asyncio.to_thread(self.device.frame),
@@ -583,7 +591,7 @@ class Session:
         self.first = False
         self.history.append(action)
         idle, observation = await self.settle(
-            image, before, action, self.remaining > 1 and route != "ocr_fast"
+            image, before, action, self.remaining > 1 and route not in {"ocr_fast", "grounding_fast"}
         )
         if idle:
             self.bus.publish("IdleDetected")
@@ -606,6 +614,8 @@ class Session:
             )
         if route == "ocr_fast":
             return self.finish("completed", "Text target tapped")
+        if route == "grounding_fast" and (before.progressed(after) or self.remaining <= 1):
+            return self.finish("completed", "Visual target tapped")
         return None
 
     async def run(self):

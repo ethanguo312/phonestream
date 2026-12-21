@@ -36,7 +36,7 @@ def parser():
     for name in ("tree", "ocr", "wait-idle"):
         add(name)
     add("frame").add_argument("-o", "--output")
-    for name in ("open-url", "tap-text", "type"):
+    for name in ("open-url", "tap-text", "tap-visual", "type"):
         add(name).add_argument("text")
     for name, count in (("tap", 2), ("swipe", 4)):
         add(name).add_argument("points", nargs=count, type=int)

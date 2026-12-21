@@ -84,6 +84,18 @@ is_local = false
 timeout_ms = 1200
 max_tokens = 256
 
+# Optional local visual grounding model (OpenAI-compatible /v1/chat/completions).
+# Note: manina-hd-1.1 is under Manina Research License 1.0 (non-commercial research only);
+# for commercial use, point `model` to an Apache-2.0 model such as Qwen3.5-4B.
+[grounding]
+enabled = "auto" # true | false | "auto" (auto-probes local server with TTL cache)
+base_url = "http://127.0.0.1:11434/v1"
+model = "manina-hd-1.1"
+api_key = ""
+is_local = true
+timeout_ms = 5000
+image_short_edge = 540
+
 # Opt-in visual model routing. Only explicitly listed profiles are eligible.
 [routing]
 enabled = false

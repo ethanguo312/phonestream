@@ -28,7 +28,7 @@ def load(path=None):
     path = path or CONFIG / "config.toml"
     if path.is_file():
         overrides = tomllib.loads(path.read_text("utf8"))
-        for section in ("general", "privacy", "decision", "routing"):
+        for section in ("general", "privacy", "decision", "routing", "grounding"):
             config[section].update(overrides.get(section, {}))
         for group in ("profiles", "decision_profiles"):
             for name, values in overrides.get(group, {}).items():
@@ -40,7 +40,11 @@ def load(path=None):
     except (OSError, ValueError, AttributeError, TypeError):
         port, key = 8000, ""
     omlx = f"http://127.0.0.1:{port}/v1"
-    for profile in [*config["profiles"].values(), *config["decision_profiles"].values()]:
+    for profile in [
+        *config["profiles"].values(),
+        *config["decision_profiles"].values(),
+        config["grounding"],
+    ]:
         if profile["base_url"] == "auto":
             profile["base_url"] = omlx
         url = urlsplit(profile["base_url"])

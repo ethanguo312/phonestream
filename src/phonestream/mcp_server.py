@@ -63,6 +63,14 @@ async def phone_tap_text(
 
 
 @mcp.tool()
+async def phone_tap_visual(
+    target: str, device: str | None = None, auto_confirm: bool = False
+) -> dict[str, Any]:
+    """Tap by exact text first, falling back to local visual grounding for icons/controls."""
+    return await call("tap-visual", text=target, device=device, auto_confirm=auto_confirm)
+
+
+@mcp.tool()
 async def phone_act(
     action: Literal["tap", "swipe", "type"],
     points: list[int] | None = None,

@@ -1,9 +1,12 @@
+import asyncio
 import hashlib
 import re
 from urllib.parse import urlsplit
 
+from phonestream.models import grounding
 from phonestream.perception import ocr
 from phonestream.perception.tree import UiTreeReader
+from phonestream.router.policy import Privacy
 from phonestream.transport.device import FrameDiffWatcher, SessionImeManager
 
 from .guard import classify
@@ -18,6 +21,7 @@ def center(bounds):
 class Controls:
     def __init__(self, device, config):
         self.device = device
+        self.config = config
         self.adb = device.adb
         self.ime = SessionImeManager(self.adb)
         self.reader = UiTreeReader(self.adb)
@@ -127,6 +131,18 @@ class Controls:
             else:
                 if kind == "tap-text" and classify(action, items) != "red":
                     action = self.target(action["text"], image, items)
+                elif kind == "tap-visual" and classify(action, items) != "red":
+                    try:
+                        action = self.target(action["text"], image, items)
+                    except ValueError:
+                        privacy = Privacy(self.config, None, False)
+                        privacy.observe(self.device.focus(), action["text"])
+                        located = asyncio.run(
+                            grounding.locate(self.config, privacy, action["text"], image)
+                        )
+                        if not located:
+                            raise ValueError("Visual target not found") from None
+                        action = located
                 digest = hashlib.sha256(image.tobytes()).hexdigest()
                 if expected and digest != expected:
                     confirm = False
