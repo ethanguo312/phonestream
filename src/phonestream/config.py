@@ -28,7 +28,7 @@ def load(path=None):
     path = path or CONFIG / "config.toml"
     if path.is_file():
         overrides = tomllib.loads(path.read_text("utf8"))
-        for section in ("general", "privacy", "decision", "routing", "grounding", "guard"):
+        for section in ("general", "privacy", "decision", "routing", "grounding", "guard", "skills"):
             section_overrides = overrides.get(section, {})
             if section == "guard":
                 pkg_overrides = section_overrides.get("package_overrides")
@@ -84,6 +84,7 @@ def load(path=None):
         raise ValueError("Invalid transport")
     validate_routing(config)
     validate_guard(config)
+    validate_skills(config)
     return config
 
 
@@ -207,6 +208,17 @@ def validate_guard(config):
         if not isinstance(values, dict):
             raise ValueError(f"guard.package_overrides.{pattern} must be a table")
         _validate_guard_fields(values, f"guard.package_overrides.{pattern}", _GUARD_OVERRIDE_KEYS)
+
+
+def validate_skills(config):
+    skills = config["skills"]
+    for key in ("enabled", "record", "replay"):
+        if type(skills[key]) is not bool:
+            raise ValueError(f"skills.{key} must be true or false")
+    if type(skills["max_skills"]) is not int or not 1 <= skills["max_skills"] <= 2000:
+        raise ValueError("skills.max_skills must be an integer in 1..2000")
+    if type(skills["step_timeout_ms"]) is not int or not 100 <= skills["step_timeout_ms"] <= 15000:
+        raise ValueError("skills.step_timeout_ms must be an integer in 100..15000")
 
 
 def headers(profile):

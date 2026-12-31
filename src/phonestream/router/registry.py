@@ -25,7 +25,10 @@ class DeepLinkRegistry:
                 continue
             entry = self.apps[alias]
             tail = text[len(alias) :].strip(" ，,。")
-            if tail and not re.match(r"^(搜索|搜一下|搜|查找|查看|看|search )", tail):
+            if tail and not re.match(
+                r"^(搜索|搜一下|搜|查找|查看|查询|查|看|读|进入|打开|启动|点击|点按|点开|点|找|去|到|切到|切换|发|给|然后|再|并|search |open |go |tap |click |find |check |view )",
+                tail,
+            ):
                 continue
             if "intent" in entry:
                 return {"kind": "intent", "text": entry["intent"]}

@@ -6,7 +6,8 @@ from typing import Protocol
 
 from PIL import Image, ImageChops, ImageStat
 
-from . import daemon, server
+from . import a11y, daemon, server
+from .adb import Adb
 
 
 class FrameStream(Protocol):
@@ -45,14 +46,24 @@ class AdbFastTransport:
 
 
 class Device:
-    def __init__(self, adb, mode):
+    def __init__(self, adb, mode, enable_a11y=True):
         self.adb = adb
         self.backend = AdbFastTransport(adb)
+        self._physical_cache = {}
+        self.a11y = (
+            a11y.A11yClient(adb)
+            if enable_a11y and isinstance(adb, Adb) and a11y.available()
+            else None
+        )
         if mode != "adb" and server.cached():
             try:
                 self.backend = daemon.Client(adb)
             except (OSError, EOFError, ValueError):
                 pass
+
+    def close(self):
+        if self.a11y is not None:
+            self.a11y.close()
 
     def frame(self):
         try:
@@ -64,6 +75,10 @@ class Device:
             return self.backend.frame()
 
     def focus(self):
+        if self.a11y is not None:
+            pkg = self.a11y.focus()
+            if pkg:
+                return pkg
         for subcommand in ("displays", "windows"):
             output = self.adb.shell("dumpsys", "window", subcommand)
             for pattern in (
@@ -78,8 +93,11 @@ class Device:
     def physical(self, size):
         if isinstance(self.backend, AdbFastTransport):
             return size
-        w, h = map(int, re.findall(r"(\d+)x(\d+)", self.adb.shell("wm", "size"))[-1])
-        return (h, w) if (w > h) != (size[0] > size[1]) else (w, h)
+        landscape = size[0] > size[1]
+        if landscape not in self._physical_cache:
+            w, h = map(int, re.findall(r"(\d+)x(\d+)", self.adb.shell("wm", "size"))[-1])
+            self._physical_cache[landscape] = (h, w) if (w > h) != landscape else (w, h)
+        return self._physical_cache[landscape]
 
 
 class SessionImeManager:
@@ -144,6 +162,7 @@ class FrameDiffWatcher:
         stable = 0
         start = time.monotonic()
         needed = 4 if after_action else 2
+        fast_floor = min(min_settle, 0.30)
         while time.monotonic() < end:
             time.sleep(0.05)
             frame = stream.frame()
@@ -158,9 +177,11 @@ class FrameDiffWatcher:
                 on_stable()
                 on_stable = None
             elapsed = time.monotonic() - start
-            if stable >= needed and (
-                not after_action
-                or (elapsed >= min_settle and (changed or elapsed >= min_settle + 0.1))
+            if not after_action and stable >= needed:
+                return frame, True
+            if after_action and (
+                (changed and stable >= 3 and delta < 0.15 and elapsed >= fast_floor)
+                or (stable >= needed and elapsed >= min_settle + (0.0 if changed else 0.1))
             ):
                 return frame, True
             previous = current

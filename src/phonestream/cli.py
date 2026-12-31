@@ -135,6 +135,12 @@ def execute(command, device=None, auto_confirm=False, **options):
                     summary="Manual takeover acknowledged. No action replayed.",
                 )
         controls = Controls(Device(adb, config["general"]["transport"]), config)
+        if not config["general"].get("enable_a11y_daemon", True) and getattr(
+            controls.device, "a11y", None
+        ) is not None:
+            controls.device.a11y.close()
+            controls.device.a11y = None
+            controls.reader.a11y = None
         try:
             if command == "run" or (previous and "primitive" not in previous):
                 if previous:
@@ -177,6 +183,9 @@ def execute(command, device=None, auto_confirm=False, **options):
             return result
         finally:
             controls.ime.close()
+            close_dev = getattr(controls.device, "close", None)
+            if callable(close_dev):
+                close_dev()
 
 
 def invoke(**args):

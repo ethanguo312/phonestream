@@ -24,6 +24,10 @@ search = "https://mobile.yangkeduo.com/search_result.html?search_key={query}"
 package = "com.tencent.mm"
 aliases = ["WeChat"]
 
+["支付宝"]
+package = "com.eg.android.AlipayGphone"
+aliases = ["Alipay"]
+
 ["高德"]
 package = "com.autonavi.minimap"
 aliases = ["高德地图"]

@@ -104,5 +104,6 @@ PhoneStream enforces a three-level guardrail (`green` / `yellow` / `red`) config
 ## 4. Privacy & Routing Reminders
 
 - Sensitive apps (WeChat, Alipay, banking, password managers) default to `enforce_local` in `~/.config/phonestream/config.toml`. Do **not** pass `--allow-cloud-sensitive` unless the user explicitly authorizes cloud inference for that sensitive task.
-- Tier 1.5 (`[decision]` in `config.toml`) is opt-in and runs after OCR and before VLM; when `profile` is empty, it is skipped automatically without a decision request.
+- Tier 1.5 (`[decision]` in `config.toml`) is opt-in and runs after OCR/A11y and before VLM; when `profile` is empty, it is skipped automatically without a decision request.
+- Fast perception & JIT skills: `general.enable_a11y_daemon = true` uses a persistent on-device `UiAutomation` daemon (`~2 ms` UI tree & event-driven settle, falling back automatically to OCR on shielded apps); `[skills]` compiles successful multi-step trajectories into structural locator skills for deterministic guarded replay with VLM self-healing.
 - Never claim unverified real-device benchmark numbers or auto-switch legacy `phone-agent` configurations.

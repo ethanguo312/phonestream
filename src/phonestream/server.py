@@ -180,6 +180,9 @@ class AsyncSessionManager:
                     watcher.close()
                 if controls:
                     controls.ime.close()
+                    close_dev = getattr(controls.device, "close", None)
+                    if callable(close_dev):
+                        close_dev()
                 with suppress(asyncio.CancelledError, asyncio.TimeoutError):
                     await asyncio.wait_for(collector, timeout=1.0)
 

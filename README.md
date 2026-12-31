@@ -134,8 +134,19 @@ default_profile = "local"
 transport = "auto"                # auto | scrcpy | adb
 enable_deeplink = true
 enable_fast_path_ocr = true
+enable_a11y_daemon = true         # persistent on-device UiAutomation socket (~2ms UI tree & event-driven settle)
+enable_system_fast_path = true    # direct read-only OS state queries (battery, bluetooth, wifi, brightness)
 image_short_edge = 540
 jpeg_quality = 80
+
+[skills]
+# Trace-to-Skill JIT compiler: replays successful multi-step navigation via structural locators
+# (always guarded by [guard], with automatic VLM self-healing on mismatch).
+enabled = true
+record = true
+replay = true
+max_skills = 200
+step_timeout_ms = 1800
 
 [privacy]
 sensitive_app_policy = "enforce_local"   # enforce_local | warn | off

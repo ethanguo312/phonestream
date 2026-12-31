@@ -7,6 +7,7 @@ from phonestream.models import grounding
 from phonestream.perception import ocr
 from phonestream.perception.tree import UiTreeReader
 from phonestream.router.policy import Privacy
+from phonestream.transport.a11y import A11yClient
 from phonestream.transport.device import FrameDiffWatcher, SessionImeManager
 
 from .guard import GuardPolicy, classify_detail
@@ -24,10 +25,14 @@ class Controls:
         self.config = config
         self.adb = device.adb
         self.ime = SessionImeManager(self.adb)
-        self.reader = UiTreeReader(self.adb)
+        a11y_client = getattr(device, "a11y", None)
+        self.reader = UiTreeReader(
+            self.adb, a11y=a11y_client if isinstance(a11y_client, A11yClient) else None
+        )
         self.watcher = FrameDiffWatcher()
         self.timeout = config["general"]["idle_timeout"]
         self.last_verdict = None
+        self._component_cache = {}
 
     def guard_policy(self, package=None):
         serial = getattr(self.adb, "serial", None)
@@ -89,16 +94,37 @@ class Controls:
         }:
             self.intent("-a", text)
         elif kind == "package" and re.fullmatch(r"[A-Za-z][\w.]+", text):
-            self.intent(
-                "-a",
-                "android.intent.action.MAIN",
-                "-c",
-                "android.intent.category.LAUNCHER",
-                "-p",
-                text,
-            )
+            component = self._resolve_component(text)
+            if component:
+                self.intent("-n", component)
+            else:
+                self.intent(
+                    "-a",
+                    "android.intent.action.MAIN",
+                    "-c",
+                    "android.intent.category.LAUNCHER",
+                    "-p",
+                    text,
+                )
         elif kind != "wait":
             raise ValueError("Unsupported action")
+
+    def _resolve_component(self, package):
+        if package in self._component_cache:
+            return self._component_cache[package]
+        try:
+            out = self.adb.shell("cmd", "package", "resolve-activity", "--brief", package)
+        except Exception:
+            out = ""
+        component = None
+        if isinstance(out, str):
+            for line in reversed(out.splitlines()):
+                line = line.strip()
+                if "/" in line and line.startswith(package + "/"):
+                    component = line
+                    break
+        self._component_cache[package] = component
+        return component
 
     def intent(self, *args):
         output = self.adb.shell("am", "start", *args)

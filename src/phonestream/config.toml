@@ -4,6 +4,8 @@ transport = "auto"
 coexist_external_scrcpy = true
 enable_deeplink = true
 enable_fast_path_ocr = true
+enable_a11y_daemon = true
+enable_system_fast_path = true
 image_short_edge = 540
 jpeg_quality = 80
 idle_timeout = 2.5
@@ -142,3 +144,12 @@ yellow_ignore_terms = []
 yellow_extra_terms = []
 
 [guard.package_overrides]
+
+# Trace-to-Skill JIT compiler: compiles successful multi-step trajectories into
+# structural locator skills for deterministic replay (always guarded by [guard]).
+[skills]
+enabled = true
+record = true
+replay = true
+max_skills = 200
+step_timeout_ms = 1800

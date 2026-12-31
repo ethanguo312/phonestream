@@ -64,6 +64,9 @@ flowchart LR
   - `tap <x> <y>` 与 `swipe <x1> <y1> <x2> <y2>` 接受的坐标均为**当前帧像素**，`Controls.inject()` 严格校验 `0 <= x < frame_width`、`0 <= y < frame_height`。
 - **截图写入保护（`core/store.py`）**：
   - `frame -o <path>` 仅接受 `.png` / `.jpg` / `.jpeg`，且通过 `open(path, "xb", ...)` 以 `0o600` 权限独占创建，**不会覆盖已有文件**。
+- **端侧常驻无障碍守护进程（`transport/a11y.py` + `transport/a11y_server/A11yServer.java`）**：通过 `app_process` 启动零 APK 安装、零手动授权的 `UiAutomation` 内存常驻进程（`FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES` 共存，随机 32 字节令牌鉴权，90 秒空闲自动退出），`dump` / `focus` 耗时从冷启 `uiautomator dump` 的秒级降至毫秒级，并支持基于 `OnAccessibilityEventListener` 的事件驱动等待（`wait_change` / `wait_node`）；对隐藏无障碍树的应用（如微信）自动回退 `scrcpy` + 540px Apple Vision OCR。
+- **Trace-to-Skill 轨迹 JIT 编译器（`core/skills.py`，`[skills]` 可配置）**：首次执行成功的多步轨迹自动编译为分辨率无关的结构化定位技能（`package` + `resource-id` / 文本 / 相对区域锚点 + 引号槽位参数化）；再次执行同类任务时按事件驱动回放（每步强制经过 `[guard]` 护栏），任意步骤失配自动回退 VLM 自愈，含读取意图的任务总是在到达目标页后执行实时读屏（绝不返回陈旧缓存答案）。
+- **OS 只读壳层快路径（`models/local_decision.py`）**：对纯只读系统状态查询（电量、亮度、蓝牙/WLAN/飞行模式状态）在未要求打开设置页时直接读取 Android 系统值，零界面跳转。
 - **会话级中文输入（`SessionImeManager`）**：
   - 纯可打印 ASCII 文本直接走 `adb shell input text`；
   - 非 ASCII 文本在会话内首次输入时切至 `ADBKeyboard` 并通过 `ADB_INPUT_B64` 广播输入，在 `finally` 中恢复原默认输入法。

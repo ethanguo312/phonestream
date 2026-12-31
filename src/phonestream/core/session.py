@@ -14,10 +14,12 @@ from phonestream.perception import ocr
 from phonestream.router.dynamic import DynamicRouter
 from phonestream.router.policy import Privacy, Router
 from phonestream.router.registry import DeepLinkRegistry
+from phonestream.transport.a11y import A11yClient, scale_nodes
 from phonestream.transport.device import FrameDiffWatcher
 
 from .events import ControlEvent, EventBus
 from .guard import GuardPolicy, GuardVerdict, classify_detail
+from .skills import SkillStore, compile_step, parse_goal_template, resolve_step
 from .state import StateFingerprinter, TrajectoryHook
 from .store import folder, save, snapshot
 
@@ -73,7 +75,16 @@ class Session:
         )
         self.history = []
         self.counts = dict.fromkeys(
-            ["deeplink", "ocr_fast", "grounding_fast", "decision_fast", "vlm_fast", "vlm_strong"], 0
+            [
+                "deeplink",
+                "skill_replay",
+                "ocr_fast",
+                "grounding_fast",
+                "decision_fast",
+                "vlm_fast",
+                "vlm_strong",
+            ],
+            0,
         )
         self.first = True
         self.resolved = False
@@ -82,6 +93,18 @@ class Session:
         self.image = None
         self.pending = None
         self._cached_obs = None
+        self._last_a11y_seq = None
+        self._last_used_a11y = False
+        self._previous = previous
+        self.skills_cfg = config.get("skills", {})
+        self.skill_store = (
+            SkillStore(max_skills=self.skills_cfg.get("max_skills", 200))
+            if self.skills_cfg.get("enabled")
+            else None
+        )
+        _, self._goal_slots = parse_goal_template(self.goal)
+        self._trace = []
+        self._replayed_all = False
         self.duplex = options.get("duplex", False)
         self.prefetch = None
         self.metrics = dict(attempted=0, reused=0, stale=0, predictions=0)
@@ -100,6 +123,10 @@ class Session:
             if previous["status"] == "paused_takeover":
                 self.resolved = True
                 self.history.append({"kind": "manual_takeover_resolved"})
+
+    def _a11y(self):
+        client = getattr(self.device, "a11y", None)
+        return client if isinstance(client, A11yClient) else None
 
     def guard_policy(self, package=None):
         serial = getattr(getattr(self.device, "adb", None), "serial", None)
@@ -228,6 +255,45 @@ class Session:
         # After a miss, avoid paying for another speculative request this run.
         missed = self.metrics["attempted"] > self.metrics["reused"]
         if not self.duplex or not allow_prefetch or delay < 0.5 or missed:
+            a11y_client = self._a11y()
+            if a11y_client is not None and self._last_a11y_seq is not None and (
+                self._last_used_a11y or action["kind"] in {"intent", "package", "open-url", "home"}
+            ):
+                wait_ms = (
+                    int(self.controls.timeout * 1000)
+                    if self._last_used_a11y
+                    else min(900, int(self.controls.timeout * 1000))
+                )
+                dump = await asyncio.to_thread(
+                    a11y_client.wait_change,
+                    self._last_a11y_seq,
+                    wait_ms,
+                    140,
+                )
+                self.control()
+                if isinstance(dump, dict) and dump.get("ok") and dump.get("nodes"):
+                    fresh = await asyncio.to_thread(self.device.frame)
+                    pkg = dump.get("package") or await asyncio.to_thread(self.device.focus)
+                    self.privacy.observe(pkg, self.goal)
+                    self.image = fresh
+                    self._last_a11y_seq = dump.get("seq")
+                    physical = await asyncio.to_thread(self.device.physical, fresh.size)
+                    items = scale_nodes(dump["nodes"], fresh.size, physical)
+                    if items:
+                        self._last_used_a11y = True
+                        self.bus.publish(
+                            "FrameUpdated",
+                            frame=fresh,
+                            frame_size=list(fresh.size),
+                            package=pkg,
+                            step=sum(self.counts.values()),
+                        )
+                        return bool(dump.get("changed", True)), (
+                            pkg,
+                            fresh,
+                            items,
+                            self.encoder.encode(fresh, items),
+                        )
             _, idle = await asyncio.to_thread(watcher.wait, *args)
             self.control()
             return idle, await self.observe()
@@ -288,6 +354,39 @@ class Session:
             self.prefetch = None
 
     async def observe(self):
+        a11y_client = self._a11y()
+        if a11y_client is not None:
+            dump, image = await asyncio.gather(
+                asyncio.to_thread(a11y_client.dump),
+                asyncio.to_thread(self.device.frame),
+            )
+            if isinstance(dump, dict) and dump.get("ok"):
+                package = dump.get("package") or await asyncio.to_thread(self.device.focus)
+                self.privacy.observe(package, self.goal)
+                self.image = image
+                self.bus.publish(
+                    "FrameUpdated",
+                    frame=image,
+                    frame_size=list(image.size),
+                    package=package,
+                    step=sum(self.counts.values()),
+                )
+                self._last_a11y_seq = dump.get("seq")
+                raw_nodes = dump.get("nodes") or []
+                if raw_nodes:
+                    physical = await asyncio.to_thread(self.device.physical, image.size)
+                    items = scale_nodes(raw_nodes, image.size, physical)
+                    if items:
+                        self._last_used_a11y = True
+                        return package, image, items, self.encoder.encode(image, items)
+                self._last_used_a11y = False
+                items = await asyncio.to_thread(ocr.read, image)
+                current = await asyncio.to_thread(self.device.focus)
+                self.privacy.observe(current)
+                if current != package:
+                    raise Replan
+                return package, image, items, self.encoder.encode(image, items)
+        self._last_used_a11y = False
         package, image = await asyncio.gather(
             asyncio.to_thread(self.device.focus),
             asyncio.to_thread(self.device.frame),
@@ -342,10 +441,15 @@ class Session:
                 return "decision_fast", local_answer
         profile = self.dynamic.settings if self.dynamic else self.privacy.select()
         tier = (router or self.router).tier(profile)
-        read_only = query or re.search(
-            r"只读|禁止任何操作|(?:不要|禁止|不得)(?:点击|操作)|保持原状|"
-            r"\bread[- ]only\b|\bdo not (?:tap|click|interact)\b", self.goal, re.I
+        strict_no_act = re.search(
+            r"禁止任何操作|(?:不要|禁止|不得)(?:点击|操作)|保持原状|"
+            r"\bdo not (?:tap|click|interact)\b",
+            self.goal,
+            re.I,
         )
+        soft_read_only = re.search(r"只读|\bread[- ]only\b", self.goal, re.I)
+        has_nav_verb = re.search(r"进入|点击|点按|打开.*(?:进入|点击|点按)", self.goal)
+        read_only = bool(query or strict_no_act or (soft_read_only and not has_nav_verb))
         if self.first and not read_only:
             visual_target = grounding.single_tap_target(self.goal)
             if visual_target:
@@ -529,8 +633,20 @@ class Session:
                 dict(route=route, ms=round((time.monotonic() - start) * 1000), plan_ms=plan_ms, **choice)
             )
             data = action.get("data", {})
+            final_status = (
+                "failed" if data.get("status") in {"failed", "failure"} else "completed"
+            )
+            if (
+                final_status == "completed"
+                and self.skill_store is not None
+                and self.skills_cfg.get("record", True)
+                and self._trace
+                and not self._replayed_all
+                and not self.options.get("guide_only")
+            ):
+                self.skill_store.record(self.goal, self._trace, package, items)
             return self.finish(
-                "failed" if data.get("status") in {"failed", "failure"} else "completed",
+                final_status,
                 action.get("text", ""),
                 data,
             )
@@ -628,6 +744,11 @@ class Session:
             action=action["kind"],
             points=action.get("points"),
         )
+        compiled = compile_step(
+            action, package, items, image.size, self._goal_slots, is_first=self.first
+        )
+        if compiled is not None:
+            self._trace.append(compiled)
         self.first = False
         self.history.append(action)
         idle, observation = await self.settle(
@@ -661,12 +782,164 @@ class Session:
             return self.finish("completed", "Visual target tapped")
         return None
 
+    async def _try_replay_skill(self):
+        if (
+            self.skill_store is None
+            or not self.skills_cfg.get("replay", True)
+            or self._previous is not None
+            or self.options.get("guide_only")
+        ):
+            return None
+        hit = self.skill_store.lookup(self.goal)
+        if not hit:
+            return None
+        key, skill, slots = hit
+        steps = skill.get("steps") or []
+        if not steps or len(steps) > self.remaining:
+            return None
+        timeout_s = self.skills_cfg.get("step_timeout_ms", 1800) / 1000.0
+        for idx, step in enumerate(steps):
+            start = time.monotonic()
+            self.control()
+            if self._cached_obs is not None:
+                package, image, items, before = self._cached_obs
+                self._cached_obs = None
+            else:
+                package, image, items, before = await self.observe()
+            self.control()
+            pre = self.guard_verdict(
+                {"kind": "observe"}, items, "" if self.resolved else self.goal, package=package
+            )
+            if pre.risk == "red":
+                self.pending = None
+                return self.finish("paused_takeover", pre.format_reason("Sensitive goal or screen"))
+            expected_pkg = step.get("expected_package") or ""
+            if expected_pkg and package != expected_pkg:
+                self._cached_obs = (package, image, items, before)
+                self.skill_store.mark_miss(key)
+                return None
+            action = resolve_step(step, items, image.size, slots)
+            if action is None and step["kind"] == "tap":
+                deadline = time.monotonic() + timeout_s
+                a11y_client = self._a11y()
+                sel = step.get("selector") or {}
+                while action is None and time.monotonic() < deadline:
+                    if a11y_client is not None and self._last_used_a11y:
+                        await asyncio.to_thread(
+                            a11y_client.wait_node,
+                            sel.get("text") or "",
+                            sel.get("id") or "",
+                            max(100, int((deadline - time.monotonic()) * 1000)),
+                        )
+                    else:
+                        await asyncio.sleep(0.12)
+                    package, image, items, before = await self.observe()
+                    action = resolve_step(step, items, image.size, slots)
+            if action is None:
+                self._cached_obs = (package, image, items, before)
+                self.skill_store.mark_miss(key)
+                return None
+            self.counts["skill_replay"] += 1
+            step_num = sum(self.counts.values())
+            verdict = self.guard_verdict(action, items, self.goal, package=package)
+            self.bus.publish(
+                "ActionPlanned",
+                step=step_num,
+                route="skill_replay",
+                kind_name=action["kind"],
+                action=action,
+                points=action.get("points"),
+                frame_size=list(image.size),
+                guard_level=verdict.risk,
+            )
+            status = self.controls.apply(
+                action,
+                image,
+                items,
+                self.goal,
+                self.options.get("auto_confirm", False),
+                package=package,
+            )
+            raw_last = getattr(self.controls, "last_verdict", None)
+            last = raw_last if isinstance(raw_last, GuardVerdict) else None
+            if status == "paused_confirm":
+                self.pending = dict(
+                    package=package,
+                    items=items,
+                    action=action,
+                    route="skill_replay",
+                    size=list(image.size),
+                )
+                base = (
+                    "Critical action requires confirmation"
+                    if last and last.risk == "red"
+                    else "Yellow action requires confirmation"
+                )
+                return self.finish(status, last.format_reason(base) if last else base)
+            if status == "paused_takeover":
+                return self.finish(
+                    status,
+                    last.format_reason("Sensitive action blocked") if last else "Sensitive action blocked",
+                )
+            self.bus.publish(
+                "ActionExecuted",
+                step=step_num,
+                action=action["kind"],
+                points=action.get("points"),
+            )
+            self.first = False
+            self.history.append(action)
+            self.remaining -= 1
+            idle, observation = await self.settle(image, before, action, False)
+            if idle:
+                self.bus.publish("IdleDetected")
+            self.control()
+            next_pkg, next_img, next_items, after = observation
+            post = self.guard_verdict({"kind": "observe"}, next_items, package=next_pkg)
+            if post.risk == "red":
+                return self.finish("paused_takeover", post.format_reason("Sensitive screen after action"))
+            self._cached_obs = (next_pkg, next_img, next_items, after)
+            self.timings.append(
+                dict(route="skill_replay", ms=round((time.monotonic() - start) * 1000), plan_ms=0)
+            )
+        self.skill_store.mark_hit(key)
+        self._replayed_all = True
+        if not skill.get("requires_live_read", True):
+            return self.finish("completed", "Replayed compiled skill")
+        return None
+
     async def run(self):
         self.started = time.monotonic()
         marker = self.path / "running"
         marker.touch()
         try:
             self.remaining = self.options.get("max_steps", 20)
+            if (
+                self._previous is None
+                and not self.options.get("guide_only")
+                and self.general.get("enable_system_fast_path", True)
+                and self.config["decision"]["enabled"] in (True, "auto")
+                and self.config["decision"].get("local_rules", True)
+                and local_decision.is_query(self.goal)
+            ):
+                pkg = await asyncio.to_thread(self.device.focus)
+                if self.guard_verdict({"kind": "observe"}, [], self.goal, package=pkg).risk != "red":
+                    os_answer = await asyncio.to_thread(
+                        local_decision.resolve_os_query, self.goal, self.device.adb, pkg
+                    )
+                    if os_answer:
+                        self.counts["decision_fast"] += 1
+                        self.timings.append(
+                            dict(
+                                route="decision_fast",
+                                ms=round((time.monotonic() - self.started) * 1000),
+                                plan_ms=round((time.monotonic() - self.started) * 1000),
+                            )
+                        )
+                        return self.finish("completed", os_answer["text"], os_answer.get("data"))
+            replayed = await self._try_replay_skill()
+            if replayed:
+                return replayed
             while self.remaining > 0:
                 try:
                     self.control()
