@@ -10,6 +10,7 @@ import httpx
 
 from phonestream.config import headers, local
 from phonestream.core.actions import center
+from phonestream.core.guard import GuardPolicy
 from phonestream.models.adapters import _strip_fence
 from phonestream.transport.device import jpeg, scaled
 
@@ -169,7 +170,7 @@ class SystemOneDecisionClient:
         return result
 
 
-async def decide(config, privacy, goal, package, history, items, image, *, calls=None):
+async def decide(config, privacy, goal, package, history, items, image, *, calls=None, serial=None):
     options = config["decision"]
     if options["enabled"] not in (True, "auto"):
         return None
@@ -240,7 +241,12 @@ async def decide(config, privacy, goal, package, history, items, image, *, calls
         if calls is not None:
             calls["decision"] += 1
         result = await client.ask(state, questions)
-        if result["safety_red"]["noul"] >= options["red_threshold"]:
+        guard_policy = GuardPolicy.from_config(config, serial=serial, package=package)
+        if (
+            guard_policy.red_level != "none"
+            and guard_policy.respect_model_takeover
+            and result["safety_red"]["noul"] >= options["red_threshold"]
+        ):
             return {"kind": "takeover", "text": "System One safety alert"}
         if result["goal_done"]["noul"] >= options["done_threshold"]:
             if profile.get("adapter") == "openai_json" and not result.get("_summary", "").strip():

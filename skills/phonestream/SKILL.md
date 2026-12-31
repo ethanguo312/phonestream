@@ -1,6 +1,6 @@
 ---
 name: phonestream
-description: Control Android devices via PhoneStream (`pstream` / `phonestream`) CLI or `stdio` MCP using local-first streaming frames, OCR/UI tree fast paths, optional Tier 1.5 decision routing, and mandatory safety guardrails.
+description: Control Android devices via PhoneStream (`pstream` / `phonestream`) CLI or `stdio` MCP using local-first streaming frames, OCR/UI tree/visual grounding fast paths, optional Tier 1.5 decision routing, and configurable safety guardrails (strict by default).
 ---
 
 # PhoneStream Agent Skill
@@ -36,6 +36,7 @@ pstream open-url "<uri>" --json
 pstream ocr --json
 pstream tree --json
 pstream tap-text "<exact_text>" [--auto-confirm] --json
+pstream tap-visual "<target>" [--auto-confirm] --json
 pstream tap <x> <y> [--auto-confirm] --json
 pstream swipe <x1> <y1> <x2> <y2> [--auto-confirm] --json
 pstream type "<text>" [--auto-confirm] --json
@@ -75,20 +76,28 @@ pstream bench --json
 pstream mcp
 ```
 
-Use `pstream sessions --json` to look up active IDs. MCP exposes `phone_doctor`, `phone_frame`, `phone_tree`, `phone_ocr`, `phone_open_url`, `phone_tap_text`, `phone_wait_idle`, `phone_act`, `phone_run`, `phone_sessions`, `phone_interrupt`, and `phone_resume`. Pass an action and either a points array or text to `phone_act`. Keep sensitive OCR, screenshots and tool responses on the trusted host.
+Use `pstream sessions --json` to look up active IDs. MCP exposes `phone_doctor`, `phone_frame`, `phone_tree`, `phone_ocr`, `phone_open_url`, `phone_tap_text`, `phone_tap_visual`, `phone_wait_idle`, `phone_act`, `phone_run`, `phone_start_run`, `phone_session_status`, `phone_sessions`, `phone_interrupt`, and `phone_resume`. Pass an action and either a points array or text to `phone_act`. Keep sensitive OCR, screenshots and tool responses on the trusted host.
 
 ---
 
 ## 3. Safety Guardrail & Exit Codes
 
-PhoneStream enforces a mandatory three-level policy (`green` / `yellow` / `red`):
+PhoneStream enforces a three-level guardrail (`green` / `yellow` / `red`) configured exclusively in local `~/.config/phonestream/config.toml` under `[guard]` (repository default is `mode = "strict"`; never overridable via CLI/MCP arguments):
 
 | Status | Exit Code | Meaning & Required Agent Behavior |
 | :--- | :--- | :--- |
 | `completed` | `0` | Action or goal succeeded. |
 | `failed` / `degraded` | `1` | Command error or failed preflight check; inspect `summary` / `hints`. |
-| `paused_takeover` | `2` | **Red action blocked** (payment, transfer, checkout, password, OTP, biometrics, sensitive permissions, or blind input without OCR). **Never attempt to bypass.** Inform the user with the saved screenshot path, wait for manual completion on the device, then call `pstream resume <SESSION_ID>`. |
-| `paused_confirm` | `3` | **Yellow action** (send message, delete, change settings, submit/confirm) paused without `--auto-confirm`. Ask the user for confirmation before retrying or resuming with `--auto-confirm`. |
+| `paused_takeover` | `2` | **Red / critical action blocked** (`takeover_reason` reports the matched rule/term). **Never attempt to bypass or edit `config.toml` to self-escalate.** Inform the user with the saved screenshot path and reason, wait for manual completion on the device, then call `pstream resume <SESSION_ID>`. |
+| `paused_confirm` | `3` | **Yellow action** (or a critical action when `guard.critical_action = "confirm"`) paused without `--auto-confirm`. Ask the user for confirmation before retrying or resuming with `--auto-confirm`. |
+
+### Configurable `[guard]` Presets (`~/.config/phonestream/config.toml`)
+
+- `strict` (**default**): Full-screen `RED`/`YELLOW` scan, passive screens & empty OCR blocked, yellow requires `--auto-confirm`, red always pauses (`paused_takeover`).
+- `balanced`: Target-scoped scan (`match_scope = "target"`), passive browsing/scrolling & empty OCR allowed, yellow still requires confirmation, red targets pause.
+- `trusted`: Personal trusted-device mode (recommended with `trusted_devices = ["<adb_serial>"]`): yellow auto-confirmed, daily browsing/apps unblocked; only rare irreversible critical actions (explicit payment/transfer confirm, OTP/password/biometrics, device-admin/accessibility/factory-reset) pause (`critical_action = "takeover"` or `"confirm"`).
+- `off`: Disables keyword/OCR guardrails (dedicated test devices only; `respect_model_takeover = true` by default).
+- Fine-grained tuning: `red_ignore_terms`, `red_downgrade_to_yellow`, `red_extra_terms`, `critical_extra_terms`, `yellow_ignore_terms`, `yellow_extra_terms`, and per-app `[guard.package_overrides."<package_pattern>"]` (e.g., locking banking/Alipay back to `mode = "strict"` while trusting daily apps).
 
 ---
 

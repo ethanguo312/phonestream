@@ -107,3 +107,38 @@ timeout_ms = 20000
 max_attempts = 3
 cooldown_s = 30
 escalate_after_stalls = 2
+
+# Configurable safety guardrail policy (repo default is strict gatekeeping).
+# Only configurable via local config.toml — never overridable via MCP/model arguments.
+[guard]
+# Preset mode:
+# - "strict"   (default): Full-screen RED/YELLOW scan, passive screens & empty OCR blocked,
+#                         yellow requires --auto-confirm, red always pauses.
+# - "balanced":           Target-scoped scan, passive browsing & empty OCR allowed,
+#                         yellow requires --auto-confirm, red targets pause.
+# - "trusted":            Personal trusted-device mode: yellow auto-confirmed, daily apps
+#                         unblocked; only rare irreversible critical actions pause.
+# - "off":                Disable keyword/OCR guardrails (dedicated test devices only).
+mode = "strict"
+# Optional adb serial allowlist for non-strict modes. Non-matching devices fall back to "strict".
+trusted_devices = []
+# Fine-grained overrides ("auto" inherits the active mode preset):
+match_scope = "auto"           # "auto" | "screen" | "target"
+target_padding_px = 24         # px padding around tap coordinates in target mode
+block_passive_red = "auto"     # "auto" | true | false
+block_empty_ocr = "auto"       # "auto" | true | false
+auto_confirm_yellow = "auto"   # "auto" | true | false
+red_level = "auto"             # "auto" | "full" | "critical" | "none"
+check_goal_red = "auto"        # "auto" | true | false
+block_otp_typing = "auto"      # "auto" | true | false
+respect_model_takeover = true  # pause when VLM/System One explicitly emits takeover
+critical_action = "takeover"   # "takeover" (hard pause) | "confirm" (one-step resumable confirm)
+# Keyword customization (applied after NFKC + URL-decode normalization):
+red_ignore_terms = []
+red_downgrade_to_yellow = []
+red_extra_terms = []
+critical_extra_terms = []
+yellow_ignore_terms = []
+yellow_extra_terms = []
+
+[guard.package_overrides]

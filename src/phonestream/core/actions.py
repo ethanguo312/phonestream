@@ -9,7 +9,7 @@ from phonestream.perception.tree import UiTreeReader
 from phonestream.router.policy import Privacy
 from phonestream.transport.device import FrameDiffWatcher, SessionImeManager
 
-from .guard import classify
+from .guard import GuardPolicy, classify_detail
 from .store import snapshot
 
 
@@ -27,6 +27,11 @@ class Controls:
         self.reader = UiTreeReader(self.adb)
         self.watcher = FrameDiffWatcher()
         self.timeout = config["general"]["idle_timeout"]
+        self.last_verdict = None
+
+    def guard_policy(self, package=None):
+        serial = getattr(self.adb, "serial", None)
+        return GuardPolicy.from_config(self.config, serial=serial, package=package)
 
     def tree(self, image, timeout=6):
         nodes = self.reader.read(timeout)
@@ -100,11 +105,21 @@ class Controls:
         if "Error" in output or "Exception" in output:
             raise RuntimeError("Android did not resolve intent")
 
-    def apply(self, action, image, items, goal, confirm):
-        risk = classify(action, items, goal)
-        if risk == "red":
-            return "paused_takeover"
-        if risk == "yellow" and not confirm:
+    def apply(self, action, image, items, goal, confirm, package=None):
+        policy = self.guard_policy(package)
+        verdict = classify_detail(action, items, goal, policy=policy)
+        self.last_verdict = verdict
+        if verdict.risk == "red":
+            if (
+                policy.critical_action == "confirm"
+                and verdict.reason != "takeover"
+                and verdict.level == "critical"
+            ):
+                if not confirm:
+                    return "paused_confirm"
+            else:
+                return "paused_takeover"
+        elif verdict.risk == "yellow" and not (confirm or policy.auto_confirm_yellow):
             return "paused_confirm"
         self.inject(action, image)
         return "completed"
@@ -129,14 +144,25 @@ class Controls:
             if kind == "ocr":
                 result["items"] = items
             else:
-                if kind == "tap-text" and classify(action, items) != "red":
+                package = None
+                if self.config.get("guard", {}).get("package_overrides"):
+                    focused = self.device.focus()
+                    package = focused if isinstance(focused, str) else None
+                policy = self.guard_policy(package)
+                pre_verdict = classify_detail(action, items, policy=policy)
+                pre_blocked = pre_verdict.risk == "red" and not (
+                    policy.critical_action == "confirm"
+                    and pre_verdict.reason != "takeover"
+                    and pre_verdict.level == "critical"
+                )
+                if kind == "tap-text" and not pre_blocked:
                     action = self.target(action["text"], image, items)
-                elif kind == "tap-visual" and classify(action, items) != "red":
+                elif kind == "tap-visual" and not pre_blocked:
                     try:
                         action = self.target(action["text"], image, items)
                     except ValueError:
                         privacy = Privacy(self.config, None, False)
-                        privacy.observe(self.device.focus(), action["text"])
+                        privacy.observe(package or self.device.focus(), action["text"])
                         located = asyncio.run(
                             grounding.locate(self.config, privacy, action["text"], image)
                         )
@@ -146,13 +172,18 @@ class Controls:
                 digest = hashlib.sha256(image.tobytes()).hexdigest()
                 if expected and digest != expected:
                     confirm = False
-                result["status"] = self.apply(action, image, items, "", confirm)
+                result["status"] = self.apply(action, image, items, "", confirm, package=package)
                 if result["status"] != "completed":
                     result["digest"] = digest
                     result["screenshots"] = [snapshot(sid, image)]
-                    result["takeover_reason"] = (
+                    base_reason = (
                         "Manual action required"
                         if result["status"] == "paused_takeover"
                         else "Confirmation required"
+                    )
+                    result["takeover_reason"] = (
+                        self.last_verdict.format_reason(base_reason)
+                        if self.last_verdict
+                        else base_reason
                     )
         return result

@@ -141,6 +141,18 @@ jpeg_quality = 80
 sensitive_app_policy = "enforce_local"   # enforce_local | warn | off
 local_fallback_profile = "local"
 
+[guard]
+# Open-source default is "strict" (full gatekeeping enabled).
+# Opt-in presets: "strict" | "balanced" | "trusted" | "off"
+mode = "strict"
+trusted_devices = []              # Optional adb serial allowlist; unlisted devices stay "strict"
+match_scope = "auto"              # auto | screen | target
+block_passive_red = "auto"        # auto | true | false
+block_empty_ocr = "auto"          # auto | true | false
+auto_confirm_yellow = "auto"      # auto | true | false
+red_level = "auto"                # auto | full | critical | none
+critical_action = "takeover"      # takeover (hard pause) | confirm (one-step resumable)
+
 [decision]
 # Tier 1.5 optional System One decision layer (after OCR, before VLM).
 # Leave profile = "" to skip model-backed decisions only.

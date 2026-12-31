@@ -72,10 +72,13 @@ flowchart LR
 
 ## 4. 安全护栏与会话状态
 
-- `core/guard.py` 的 `classify(action, items, goal)` 对目标、动作负载与当前屏 OCR 文本做 NFKC + URL 解码归一化后执行分级：
-  - **Red（`paused_takeover`，退出码 `2`）**：支付/转账/下单/密码/验证码（含 `type` 4–8 位纯数字）/生物识别/系统权限授权，以及 `tap`/`swipe`/`type` 缺失 OCR 上下文时均判红灯；**永不自动放行**，即使传入 `--auto-confirm`。
-  - **Yellow（`paused_confirm`，退出码 `3`）**：发送消息、删除、修改设置、提交/确认等；未传 `--auto-confirm` 时暂停并保存状态到 `~/.local/state/phonestream/<session_id>/session.json`。
-  - **Green（`completed`，退出码 `0`）**：普通浏览、查询、滚动、取帧与读屏动作。
+- `core/guard.py` 的 `GuardPolicy` + `classify_detail(action, items, goal, policy=...)` 对目标、动作负载与 OCR 文本做 NFKC + URL 解码归一化后执行分级（仓库默认 `guard.mode = "strict"`，仅通过本地 `~/.config/phonestream/config.toml` 配置，绝不通过 MCP/模型入参放宽）：
+  - **四档预设模式（`[guard].mode`）**：
+    - `strict`（开源默认）：全屏扫描 `RED`/`YELLOW`、被动观察与空 OCR 均拦截、黄灯需 `--auto-confirm`、红灯强制 `paused_takeover`（退出码 `2`）。
+    - `balanced`：改为目标控件作用域（`match_scope = "target"`），允许被动浏览/滚动与空 OCR，黄灯仍需确认，点击红灯目标拦截。
+    - `trusted`（本机主力机信任模式）：自动放行黄灯与日常页面（如微信“朋友权限”、订单详情展示），仅对极偶尔的不可逆高危动作（`CRITICAL_RED`：立即支付/确认转账/付款码/密码/验证码输入/生物识别/无障碍与设备管理器/恢复出厂）暂停；可配合 `trusted_devices = ["<adb_serial>"]` 绑定设备、`critical_action = "confirm"` 改为单步可恢复确认，以及 `[guard.package_overrides."<pkg>"]` 为银行/支付 App 单独回落 `strict`。
+    - `off`：关闭关键词与空 OCR 护栏（仅限专用测试机；默认仍保留 `respect_model_takeover = true`）。
+  - **细粒度覆写与词表定制**：支持 `red_ignore_terms`（最长优先掩码剔除，如屏蔽“朋友权限”不影响“授予权限”）、`red_downgrade_to_yellow`、`red_extra_terms`、`critical_extra_terms`、`yellow_ignore_terms`、`yellow_extra_terms` 以及按包名通配覆写。
 
 ---
 

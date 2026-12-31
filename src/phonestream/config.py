@@ -28,8 +28,23 @@ def load(path=None):
     path = path or CONFIG / "config.toml"
     if path.is_file():
         overrides = tomllib.loads(path.read_text("utf8"))
-        for section in ("general", "privacy", "decision", "routing", "grounding"):
-            config[section].update(overrides.get(section, {}))
+        for section in ("general", "privacy", "decision", "routing", "grounding", "guard"):
+            section_overrides = overrides.get(section, {})
+            if section == "guard":
+                pkg_overrides = section_overrides.get("package_overrides")
+                base_overrides = {
+                    k: v for k, v in section_overrides.items() if k != "package_overrides"
+                }
+                config["guard"].update(base_overrides)
+                if pkg_overrides is not None:
+                    if not isinstance(pkg_overrides, dict):
+                        raise ValueError("guard.package_overrides must be a table")
+                    for pattern, values in pkg_overrides.items():
+                        if not isinstance(values, dict):
+                            raise ValueError(f"guard.package_overrides.{pattern} must be a table")
+                        config["guard"]["package_overrides"].setdefault(pattern, {}).update(values)
+            else:
+                config[section].update(section_overrides)
         for group in ("profiles", "decision_profiles"):
             for name, values in overrides.get(group, {}).items():
                 config[group].setdefault(name, {}).update(values)
@@ -68,6 +83,7 @@ def load(path=None):
     if config["general"]["transport"] not in {"auto", "adb", "scrcpy"}:
         raise ValueError("Invalid transport")
     validate_routing(config)
+    validate_guard(config)
     return config
 
 
@@ -110,6 +126,87 @@ def validate_routing(config):
         url = urlsplit(profile["base_url"])
         if url.scheme != "https" and url.hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("Routing requires HTTPS outside loopback")
+
+
+_GUARD_AUTO_BOOL_KEYS = (
+    "block_passive_red",
+    "block_empty_ocr",
+    "auto_confirm_yellow",
+    "check_goal_red",
+    "block_otp_typing",
+)
+_GUARD_LIST_KEYS = (
+    "red_ignore_terms",
+    "red_downgrade_to_yellow",
+    "red_extra_terms",
+    "critical_extra_terms",
+    "yellow_ignore_terms",
+    "yellow_extra_terms",
+)
+_GUARD_OVERRIDE_KEYS = {
+    "mode",
+    "match_scope",
+    "target_padding_px",
+    *_GUARD_AUTO_BOOL_KEYS,
+    "red_level",
+    "respect_model_takeover",
+    "critical_action",
+    *_GUARD_LIST_KEYS,
+}
+
+
+def _validate_guard_fields(table, prefix, allowed_keys):
+    unknown = set(table) - allowed_keys
+    if unknown:
+        raise ValueError(f"Unknown {prefix} key(s): {', '.join(sorted(unknown))}")
+    if "mode" in table and table["mode"] not in {"strict", "balanced", "trusted", "off"}:
+        raise ValueError(f"Invalid {prefix}.mode")
+    if "trusted_devices" in table:
+        devices = table["trusted_devices"]
+        if not isinstance(devices, list) or not all(
+            isinstance(d, str) and d.strip() for d in devices
+        ):
+            raise ValueError(f"{prefix}.trusted_devices must be a list of non-empty strings")
+    if "match_scope" in table and table["match_scope"] not in {"auto", "screen", "target"}:
+        raise ValueError(f"Invalid {prefix}.match_scope")
+    if "target_padding_px" in table:
+        pad = table["target_padding_px"]
+        if type(pad) is not int or not 0 <= pad <= 200:
+            raise ValueError(f"{prefix}.target_padding_px must be an integer in 0..200")
+    for key in _GUARD_AUTO_BOOL_KEYS:
+        if key in table:
+            val = table[key]
+            if val != "auto" and type(val) is not bool:
+                raise ValueError(f"{prefix}.{key} must be 'auto', true, or false")
+    if "red_level" in table and table["red_level"] not in {"auto", "full", "critical", "none"}:
+        raise ValueError(f"Invalid {prefix}.red_level")
+    if "respect_model_takeover" in table and type(table["respect_model_takeover"]) is not bool:
+        raise ValueError(f"{prefix}.respect_model_takeover must be true or false")
+    if "critical_action" in table and table["critical_action"] not in {"takeover", "confirm"}:
+        raise ValueError(f"Invalid {prefix}.critical_action")
+    for key in _GUARD_LIST_KEYS:
+        if key in table:
+            items = table[key]
+            if not isinstance(items, list) or not all(
+                isinstance(term, str) and term.strip() for term in items
+            ):
+                raise ValueError(f"{prefix}.{key} must be a list of non-empty strings")
+
+
+def validate_guard(config):
+    guard = config["guard"]
+    _validate_guard_fields(
+        guard, "guard", _GUARD_OVERRIDE_KEYS | {"trusted_devices", "package_overrides"}
+    )
+    overrides = guard["package_overrides"]
+    if not isinstance(overrides, dict):
+        raise ValueError("guard.package_overrides must be a table")
+    for pattern, values in overrides.items():
+        if not isinstance(pattern, str) or not pattern.strip():
+            raise ValueError("guard.package_overrides keys must be non-empty package patterns")
+        if not isinstance(values, dict):
+            raise ValueError(f"guard.package_overrides.{pattern} must be a table")
+        _validate_guard_fields(values, f"guard.package_overrides.{pattern}", _GUARD_OVERRIDE_KEYS)
 
 
 def headers(profile):

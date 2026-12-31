@@ -17,7 +17,7 @@ from phonestream.router.registry import DeepLinkRegistry
 from phonestream.transport.device import FrameDiffWatcher
 
 from .events import ControlEvent, EventBus
-from .guard import classify
+from .guard import GuardPolicy, GuardVerdict, classify_detail
 from .state import StateFingerprinter, TrajectoryHook
 from .store import folder, save, snapshot
 
@@ -101,6 +101,13 @@ class Session:
                 self.resolved = True
                 self.history.append({"kind": "manual_takeover_resolved"})
 
+    def guard_policy(self, package=None):
+        serial = getattr(getattr(self.device, "adb", None), "serial", None)
+        return GuardPolicy.from_config(self.config, serial=serial, package=package)
+
+    def guard_verdict(self, action, items, goal="", package=None):
+        return classify_detail(action, items, goal, policy=self.guard_policy(package))
+
     def control(self):
         request = self.path / "interrupt.json"
         if request.exists():
@@ -180,7 +187,7 @@ class Session:
         # A side question never reaches Controls or replaces the task history.
         package, image, items, _ = await self.observe()
         self.privacy.observe(package, question)
-        if classify({"kind": "observe"}, items, question) == "red":
+        if self.guard_verdict({"kind": "observe"}, items, question, package=package).risk == "red":
             raise SensitiveQuestion
         self.control()
         try:
@@ -238,7 +245,7 @@ class Session:
                 early = await self.observe()
                 package, frame, items, after = early
                 self.control()
-                if classify({"kind": "observe"}, items, self.goal) == "red":
+                if self.guard_verdict({"kind": "observe"}, items, self.goal, package=package).risk == "red":
                     await wait
                     return False, early
                 # Even if settling just finished, inference can overlap the
@@ -356,13 +363,20 @@ class Session:
             if not candidates and self.config["decision"].get("profile"):
                 candidates = await asyncio.to_thread(self.controls.tree, image, 0.15)
             action = await decision.decide(
-                self.config, self.privacy, self.goal, package, self.history, candidates, image,
+                self.config,
+                self.privacy,
+                self.goal,
+                package,
+                self.history,
+                candidates,
+                image,
                 calls=self.model_calls,
+                serial=getattr(self.device.adb, "serial", None),
             )
             if action:
                 if not conflicts(action):
                     return "decision_fast", action
-                if classify(action, items, self.goal) == "red":
+                if self.guard_verdict(action, items, self.goal, package=package).risk == "red":
                     return "decision_fast", {"kind": "takeover", "text": "Sensitive action"}
                 self.privacy.warnings.add("Rejected decision action for read-only goal.")
 
@@ -373,7 +387,7 @@ class Session:
                 candidate, route, self.goal, self.history, image, items, self.general
             )
             if conflicts(result):
-                if classify(result, items, self.goal) == "red":
+                if self.guard_verdict(result, items, self.goal, package=package).risk == "red":
                     return {"kind": "takeover", "text": "Sensitive action"}
                 raise client.InvalidAction("Action conflicts with read-only goal")
             return result
@@ -452,9 +466,12 @@ class Session:
         else:
             package, image, items, before = await self.observe()
         self.control()
-        if classify({"kind": "observe"}, items, "" if self.resolved else self.goal) == "red":
+        pre_verdict = self.guard_verdict(
+            {"kind": "observe"}, items, "" if self.resolved else self.goal, package=package
+        )
+        if pre_verdict.risk == "red":
             self.pending = None
-            return self.finish("paused_takeover", "Sensitive goal or screen")
+            return self.finish("paused_takeover", pre_verdict.format_reason("Sensitive goal or screen"))
         plan_start = time.monotonic()
         if self.dynamic and self.prefetch is None:
             self.dynamic.last_choice = {}
@@ -480,7 +497,7 @@ class Session:
         plan_ms = round((time.monotonic() - plan_start) * 1000)
         choice = self.dynamic.last_choice if self.dynamic else {}
         self.control()
-        risk = classify(action, items, self.goal)
+        risk = self.guard_verdict(action, items, self.goal, package=package).risk
         self.counts[route] += 1
         step_num = sum(self.counts.values())
         self.bus.publish(
@@ -545,14 +562,22 @@ class Session:
             self.privacy.observe(current)
             if current != package or fresh.size != image.size:
                 labels = await asyncio.to_thread(ocr.read, fresh)
-                if classify({"kind": "observe"}, labels) == "red":
-                    return self.finish("paused_takeover", "Sensitive screen changed during planning")
+                changed = self.guard_verdict({"kind": "observe"}, labels, package=current)
+                if changed.risk == "red":
+                    return self.finish(
+                        "paused_takeover",
+                        changed.format_reason("Sensitive screen changed during planning"),
+                    )
                 self._cached_obs = (current, fresh, labels, self.encoder.encode(fresh, labels))
                 raise Replan
             if not FrameDiffWatcher.same_frame(image, fresh):
                 labels = await asyncio.to_thread(ocr.read, fresh)
-                if classify({"kind": "observe"}, labels) == "red":
-                    return self.finish("paused_takeover", "Sensitive screen changed during planning")
+                changed = self.guard_verdict({"kind": "observe"}, labels, package=current)
+                if changed.risk == "red":
+                    return self.finish(
+                        "paused_takeover",
+                        changed.format_reason("Sensitive screen changed during planning"),
+                    )
                 state = self.encoder.encode(fresh, labels)
                 target_changed = False
                 if action.get("kind") == "tap" and action.get("label"):
@@ -573,15 +598,30 @@ class Session:
         ):
             return self.finish("paused_takeover", "Compound gesture requires manual execution")
         status = self.controls.apply(
-            action, image, items, self.goal, self.options.get("auto_confirm", False)
+            action,
+            image,
+            items,
+            self.goal,
+            self.options.get("auto_confirm", False),
+            package=package,
         )
+        raw_last = getattr(self.controls, "last_verdict", None)
+        last = raw_last if isinstance(raw_last, GuardVerdict) else None
         if status == "paused_confirm":
             self.pending = dict(
                 package=package, items=items, action=action, route=route, size=list(image.size)
             )
-            return self.finish(status, "Yellow action requires confirmation")
+            base = (
+                "Critical action requires confirmation"
+                if last and last.risk == "red"
+                else "Yellow action requires confirmation"
+            )
+            return self.finish(status, last.format_reason(base) if last else base)
         if status == "paused_takeover":
-            return self.finish(status, "Sensitive action blocked")
+            return self.finish(
+                status,
+                last.format_reason("Sensitive action blocked") if last else "Sensitive action blocked",
+            )
         self.bus.publish(
             "ActionExecuted",
             step=step_num,
@@ -597,8 +637,11 @@ class Session:
             self.bus.publish("IdleDetected")
         self.control()
         next_pkg, next_img, next_items, after = observation
-        if classify({"kind": "observe"}, next_items) == "red":
-            return self.finish("paused_takeover", "Sensitive screen after action")
+        post_verdict = self.guard_verdict({"kind": "observe"}, next_items, package=next_pkg)
+        if post_verdict.risk == "red":
+            return self.finish(
+                "paused_takeover", post_verdict.format_reason("Sensitive screen after action")
+            )
         self._cached_obs = (next_pkg, next_img, next_items, after)
         self.router.update(before, action, after)
         self.timings.append(
