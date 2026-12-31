@@ -36,8 +36,8 @@ def test_parse_bbox_scales_and_rejects_invalid():
     assert grounding.parse_bbox("no json here", (1200, 2600)) is None
 
 
-def test_locate_blocks_cloud_grounding_on_sensitive_app(monkeypatch):
-    cfg = load()
+def test_locate_blocks_cloud_grounding_on_sensitive_app(tmp_path):
+    cfg = load(tmp_path / "empty")
     cfg["grounding"].update(
         enabled=True,
         base_url="https://api.example.com/v1",
@@ -54,7 +54,7 @@ def test_locate_blocks_cloud_grounding_on_sensitive_app(monkeypatch):
 
 def _make_session(monkeypatch, tmp_path, goal, frames, grounding_action, vlm_action=None):
     monkeypatch.setattr("phonestream.core.store.STATE", tmp_path)
-    cfg = load()
+    cfg = load(tmp_path / "empty")
     cfg["decision"]["enabled"] = False
     device = Mock()
     device.adb.serial = "emu-1"

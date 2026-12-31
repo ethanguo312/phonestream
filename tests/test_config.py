@@ -83,3 +83,31 @@ mode = "strict"
     assert loaded["trusted_devices"] == ["SER123"]
     assert loaded["red_ignore_terms"] == ["朋友权限"]
     assert loaded["package_overrides"]["*bank*"]["mode"] == "strict"
+
+
+def test_privacy_sensitive_goal_terms_customization(tmp_path):
+    from phonestream.router.policy import Privacy
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        """
+[privacy]
+sensitive_app_policy = "enforce_local"
+sensitive_packages = ["com.eg.android.AlipayGphone", "*bank*"]
+sensitive_goal_terms = ["支付宝", "银行", "alipay", "bank"]
+""",
+        encoding="utf8",
+    )
+    loaded = load(cfg)
+    p_wechat = Privacy(loaded, profile="magpie_gemini")
+    p_wechat.observe("com.tencent.mm", "打开微信查看账单")
+    assert p_wechat.sensitive is False
+
+    p_bank = Privacy(loaded, profile="magpie_gemini")
+    p_bank.observe("com.icbc.bank", "查看余额")
+    assert p_bank.sensitive is True
+
+    bad = tmp_path / "bad.toml"
+    bad.write_text('[privacy]\nsensitive_goal_terms = [""]\n', encoding="utf8")
+    with pytest.raises(ValueError):
+        load(bad)

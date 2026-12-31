@@ -16,15 +16,22 @@ class Privacy:
         self.warnings = set()
 
     def observe(self, package, goal=""):
+        goal_terms = self.rules.get(
+            "sensitive_goal_terms",
+            ["微信", "支付宝", "银行", "密码管理", "wechat", "alipay", "bank", "bitwarden", "1password"],
+        )
+        goal_hit = bool(
+            goal
+            and goal_terms
+            and re.search("|".join(re.escape(t) for t in goal_terms), goal, re.I)
+        )
         if (
             not package
             or any(
                 fnmatchcase(package.casefold(), p.casefold())
                 for p in self.rules["sensitive_packages"]
             )
-            or re.search(
-                r"微信|支付宝|银行|密码管理|wechat|alipay|bank|bitwarden|1password", goal, re.I
-            )
+            or goal_hit
         ):
             self.sensitive = True
 

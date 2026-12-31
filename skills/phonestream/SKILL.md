@@ -25,7 +25,18 @@ Device commands accept `-d / --device <serial>` and `--json`.
 
 ---
 
-## 2. Mode Selection
+## 2. Execution Brain & Mode Selection
+
+Choose the right brain instead of defaulting everything to cloud VLM loops:
+
+1. **Current Conversation Brain + MCP Primitives (Default for 1–3 steps & context-heavy tasks)**:
+   - Use when the task depends on current conversation context (e.g., matching a specific order/contact/file) or needs only 1–3 interactions.
+   - Read state with `phone_tree` (`~2 ms` via A11y daemon) or `phone_ocr` (`~160 ms`) first; only call `phone_frame` when visual layout/images actually matter.
+   - Act with `phone_open_url`, `phone_tap_text` (exact text), `phone_tap_visual` (local 4B grounding for icons), or `phone_act` — zero extra VLM API calls.
+2. **`phone_run` / `pstream run` (Autonomous Multi-Step Errands, Repetitive Flows, or OS Fast Paths)**:
+   - Use for 4+ step navigation loops you want isolated from the main conversation context, repeated workflows (replayed with 0 VLM calls via `[skills]` JIT compilation), or instant OS read-only queries (`battery`, `bluetooth`, `wifi`, `brightness`, `~30–90 ms`).
+3. **Local Private Profile (`profile="local"` / `--profile local`)**:
+   - Use explicitly for strictly private / banking / password-manager workflows so screenshots never leave the host machine.
 
 ### Primitive Mode (Deterministic, Low-Latency — Implemented in `cli.py`)
 
@@ -103,7 +114,7 @@ PhoneStream enforces a three-level guardrail (`green` / `yellow` / `red`) config
 
 ## 4. Privacy & Routing Reminders
 
-- Sensitive apps (WeChat, Alipay, banking, password managers) default to `enforce_local` in `~/.config/phonestream/config.toml`. Do **not** pass `--allow-cloud-sensitive` unless the user explicitly authorizes cloud inference for that sensitive task.
+- Sensitive apps (WeChat, Alipay, banking, password managers) default to `enforce_local` in `~/.config/phonestream/config.toml` (customizable via `[privacy].sensitive_packages` and `[privacy].sensitive_goal_terms`). Do **not** pass `--allow-cloud-sensitive` unless the user explicitly authorizes cloud inference for that sensitive task.
 - Tier 1.5 (`[decision]` in `config.toml`) is opt-in and runs after OCR/A11y and before VLM; when `profile` is empty, it is skipped automatically without a decision request.
 - Fast perception & JIT skills: `general.enable_a11y_daemon = true` uses a persistent on-device `UiAutomation` daemon (`~2 ms` UI tree & event-driven settle, falling back automatically to OCR on shielded apps); `[skills]` compiles successful multi-step trajectories into structural locator skills for deterministic guarded replay with VLM self-healing.
 - Never claim unverified real-device benchmark numbers or auto-switch legacy `phone-agent` configurations.

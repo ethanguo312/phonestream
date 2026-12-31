@@ -80,6 +80,10 @@ def load(path=None):
         profile["api_key"] = token
     if config["privacy"]["sensitive_app_policy"] not in {"off", "warn", "enforce_local"}:
         raise ValueError("Invalid sensitive_app_policy")
+    for pkey in ("sensitive_packages", "sensitive_goal_terms"):
+        terms = config["privacy"].get(pkey, [])
+        if not isinstance(terms, list) or not all(isinstance(t, str) and t.strip() for t in terms):
+            raise ValueError(f"privacy.{pkey} must be a list of non-empty strings")
     if config["general"]["transport"] not in {"auto", "adb", "scrcpy"}:
         raise ValueError("Invalid transport")
     validate_routing(config)

@@ -20,6 +20,10 @@ sensitive_packages = [
   "com.bitwarden.*", "com.x8bit.bitwarden", "com.agilebits.*",
   "*password*", "*keepass*", "com.dashlane", "com.lastpass.lpandroid"
 ]
+sensitive_goal_terms = [
+  "微信", "支付宝", "银行", "密码管理",
+  "wechat", "alipay", "bank", "bitwarden", "1password"
+]
 local_fallback_profile = "local"
 
 [profiles.local]
