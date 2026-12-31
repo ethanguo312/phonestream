@@ -3,9 +3,11 @@
 import json
 import os
 import secrets
+import select
 import socket
 import subprocess
 import sys
+import threading
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -54,7 +56,8 @@ def serve(serial: str) -> None:
             assert proc.stdin and proc.stdout
             proc.stdin.write(token + "\n")
             proc.stdin.flush()
-            ready = proc.stdout.readline().strip()
+            ready_r, _, _ = select.select([proc.stdout], [], [], 3.5)
+            ready = proc.stdout.readline().strip() if ready_r else ""
             if ready != "READY":
                 raise RuntimeError(f"A11yServer did not become ready: {ready!r}")
             temp = info.with_suffix(".tmp")
@@ -80,6 +83,7 @@ class A11yClient:
     def __init__(self, adb: Adb):
         self.adb = adb
         self.root = root_for(adb.serial)
+        self._lock = threading.Lock()
         self._sock: socket.socket | None = None
         self._file = None
         self._token: str = ""
@@ -94,7 +98,8 @@ class A11yClient:
         self._sock = None
 
     def close(self) -> None:
-        self._close_sock()
+        with self._lock:
+            self._close_sock()
 
     def _endpoint(self) -> tuple[int, str] | None:
         info = self.root / "a11y.json"
@@ -160,28 +165,29 @@ class A11yClient:
     def _call(self, cmd: str, *args: str, timeout: float = 4.0) -> dict | None:
         if time.monotonic() < self._disabled_until:
             return None
-        for attempt in range(2):
-            if self._sock is None or self._file is None:
-                if not self._spawn_and_connect():
+        with self._lock:
+            for attempt in range(2):
+                if self._sock is None or self._file is None:
+                    if not self._spawn_and_connect():
+                        return None
+                try:
+                    assert self._sock is not None and self._file is not None
+                    self._sock.settimeout(timeout)
+                    payload = "\t".join([self._token, cmd, *args]) + "\n"
+                    self._file.write(payload.encode("utf8"))
+                    self._file.flush()
+                    raw = self._file.readline()
+                    if not raw:
+                        raise EOFError("A11yServer closed connection")
+                    resp = json.loads(raw.decode("utf8"))
+                    if resp.get("ok"):
+                        return resp
                     return None
-            try:
-                assert self._sock is not None and self._file is not None
-                self._sock.settimeout(timeout)
-                payload = "\t".join([self._token, cmd, *args]) + "\n"
-                self._file.write(payload.encode("utf8"))
-                self._file.flush()
-                raw = self._file.readline()
-                if not raw:
-                    raise EOFError("A11yServer closed connection")
-                resp = json.loads(raw.decode("utf8"))
-                if resp.get("ok"):
-                    return resp
-                return None
-            except (OSError, EOFError, ValueError, TypeError):
-                self._close_sock()
-                if attempt == 0:
-                    continue
-                return None
+                except (OSError, EOFError, ValueError, TypeError):
+                    self._close_sock()
+                    if attempt == 0:
+                        continue
+                    return None
         return None
 
     def focus(self) -> str | None:

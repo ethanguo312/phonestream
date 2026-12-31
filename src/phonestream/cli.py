@@ -165,10 +165,20 @@ def execute(command, device=None, auto_confirm=False, **options):
                     if watcher:
                         watcher.close()
             action = previous["primitive"] if previous else {"kind": command, **options}
+            critical_ok = bool(
+                previous
+                and previous.get("status") == "paused_confirm"
+                and previous.get("critical_pending")
+                and auto_confirm
+            )
             if previous:
                 path.unlink()
             result = controls.primitive(
-                sid, action, auto_confirm, previous.get("digest") if previous else None
+                sid,
+                action,
+                auto_confirm,
+                previous.get("digest") if previous else None,
+                critical_confirmed=critical_ok,
             )
             if result["status"].startswith("paused"):
                 save(
@@ -178,8 +188,11 @@ def execute(command, device=None, auto_confirm=False, **options):
                         status=result["status"],
                         primitive=action if result["status"] == "paused_confirm" else None,
                         digest=result.pop("digest", None),
+                        critical_pending=result.pop("critical_pending", False),
                     ),
                 )
+            else:
+                result.pop("critical_pending", None)
             return result
         finally:
             controls.ime.close()

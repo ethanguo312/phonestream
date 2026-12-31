@@ -7,13 +7,17 @@ seamlessly to live planning on any mismatch; read-only conclusions always
 inspect the live destination screen rather than returning stale cached answers.
 """
 
+import hashlib
 import json
 import math
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from urllib.parse import quote
+
+from filelock import FileLock
 
 from phonestream.config import private
 
@@ -23,9 +27,10 @@ _SLOT_RE = re.compile(r'[「“"]([^」”"\n]{1,64})[」”"]')
 _LEAD_POLITE_RE = re.compile(r"^(?:请|帮我|帮忙|麻烦|请你)\s*")
 _NUM_ONLY_RE = re.compile(r"^[\d:：%¥$.,/+-]+$")
 _READ_INTENT_RE = re.compile(
-    r"查看|看看|读取|查询|汇报|报告|告诉我|显示|多少|什么|是否|有没有|列表|名称|价格|余额|账单|状态|check|read|view|show|report|list|what",
+    r"查看|看看|读取|读出|查询|检查|汇报|报告|告诉我|显示|多少|什么|是否|有没有|开着吗|开了吗|列表|名称|价格|余额|账单|状态|check|read|view|show|report|list|what",
     re.I,
 )
+_SLOT_TOKEN_RE = re.compile(r"\{slot\d+\}")
 
 
 def parse_goal_template(goal: str) -> tuple[str, list[str]]:
@@ -114,6 +119,22 @@ def _page_anchors(items: list[dict], limit: int = 3) -> list[str]:
     return anchors
 
 
+def _has_anchor_match(anchors: list[str], items: list[dict]) -> bool:
+    if not anchors:
+        return True
+    visible = {
+        (it.get("text") or "").strip()
+        for it in items
+        if not it.get("password") and (it.get("text") or "").strip()
+    }
+    visible |= {
+        (it.get("desc") or "").strip()
+        for it in items
+        if not it.get("password") and (it.get("desc") or "").strip()
+    }
+    return any(a in visible for a in anchors)
+
+
 def compile_step(
     action: dict,
     package: str,
@@ -142,7 +163,12 @@ def compile_step(
     if kind in {"back", "home"}:
         return step
     if kind == "type":
-        step["text"] = _substitute_slots(action.get("text", ""), slots)
+        raw_text = action.get("text", "")
+        substituted = _substitute_slots(raw_text, slots)
+        # Never persist unparameterized free-form typed text (privacy & replay hygiene).
+        if not _SLOT_TOKEN_RE.search(substituted):
+            return None
+        step["text"] = substituted
         step["page_anchors"] = _page_anchors(items)
         return step
     if kind == "swipe":
@@ -202,8 +228,17 @@ def resolve_step(
     if kind in {"back", "home"}:
         return {"kind": kind}
     if kind == "type":
-        return {"kind": "type", "text": _render_slots(step["text"], slots)}
+        anchors = step.get("page_anchors") or []
+        if anchors and not _has_anchor_match(anchors, items):
+            return None
+        rendered = _render_slots(step["text"], slots)
+        if not rendered or _SLOT_TOKEN_RE.search(rendered):
+            return None
+        return {"kind": "type", "text": rendered}
     if kind == "swipe":
+        anchors = step.get("page_anchors") or []
+        if anchors and not _has_anchor_match(anchors, items):
+            return None
         rp = step.get("rel_points")
         if not rp or len(rp) != 4:
             return None
@@ -221,6 +256,8 @@ def resolve_step(
     want_id = sel.get("id") or ""
     want_text = _render_slots(sel.get("text") or "", slots)
     want_desc = _render_slots(sel.get("desc") or "", slots)
+    if _SLOT_TOKEN_RE.search(want_text) or _SLOT_TOKEN_RE.search(want_desc):
+        return None
     rel_bounds = sel.get("rel_bounds")
     rel_point = sel.get("rel_point")
     target_cx = ((rel_bounds[0] + rel_bounds[2]) / 2.0) if rel_bounds else (rel_point[0] if rel_point else 0.5)
@@ -239,8 +276,17 @@ def resolve_step(
         return {
             "kind": "tap",
             "points": [max(0, min(w - 1, round(cx))), max(0, min(h - 1, round(cy)))],
-            "label": item.get("text") or want_text or want_desc,
+            "label": item.get("text") or item.get("desc") or want_text or want_desc,
         }
+
+    def _text_conflicts(item: dict) -> bool:
+        it_text = (item.get("text") or "").strip()
+        it_desc = (item.get("desc") or "").strip()
+        if want_text and it_text and it_text != want_text:
+            return True
+        if want_desc and it_desc and it_desc != want_desc:
+            return True
+        return False
 
     # 1. Exact resource-id + text/desc match
     if want_id and (want_text or want_desc):
@@ -257,9 +303,9 @@ def resolve_step(
             hits.sort(key=_norm_dist)
             return _to_tap(hits[0])
 
-    # 2. Exact resource-id match
+    # 2. Exact resource-id match (never match a node whose text/desc contradicts the selector!)
     if want_id:
-        hits = [it for it in items if it.get("id") == want_id]
+        hits = [it for it in items if it.get("id") == want_id and not _text_conflicts(it)]
         if hits:
             hits.sort(key=_norm_dist)
             if len(hits) == 1 or _norm_dist(hits[0]) <= 0.22:
@@ -284,7 +330,8 @@ def resolve_step(
         hits = [
             it
             for it in items
-            if it.get("text") and (wl in it["text"].casefold() or it["text"].casefold() in wl)
+            if it.get("text")
+            and (wl in it["text"].casefold() or it["text"].casefold() in wl)
             and _norm_dist(it) <= 0.12
         ]
         if hits:
@@ -293,9 +340,8 @@ def resolve_step(
 
     # 5. Anchor-verified icon tap (only when page anchors still match)
     if step.get("anchor_only") and rel_point:
-        visible = {it.get("text", "") for it in items}
         anchors = step.get("page_anchors") or []
-        if anchors and any(a in visible for a in anchors):
+        if anchors and _has_anchor_match(anchors, items):
             return {
                 "kind": "tap",
                 "points": [
@@ -311,12 +357,32 @@ def needs_live_read(goal: str) -> bool:
     return bool(_READ_INTENT_RE.search(goal or ""))
 
 
-class SkillStore:
-    """Private local store for compiled multi-step skills."""
+def verify_terminal(skill: dict, package: str, items: list[dict]) -> bool:
+    expected_pkg = skill.get("terminal_package") or ""
+    if expected_pkg and package != expected_pkg:
+        return False
+    anchors = skill.get("terminal_anchors") or []
+    if anchors and not _has_anchor_match(anchors, items):
+        return False
+    return True
 
-    def __init__(self, path: Path | None = None, max_skills: int = 200):
-        self.path = path or (store.STATE / "skills.json")
+
+class SkillStore:
+    """Private, per-device, file-locked local store for compiled multi-step skills."""
+
+    def __init__(self, path: Path | None = None, max_skills: int = 200, serial: str | None = None):
+        if path is not None:
+            self.path = path
+        elif isinstance(serial, str) and serial.strip():
+            digest = hashlib.sha256(serial.encode("utf8")).hexdigest()[:24]
+            self.path = store.STATE / digest / "skills.json"
+        else:
+            self.path = store.STATE / "skills.json"
         self.max_skills = max(1, int(max_skills))
+
+    def _lock(self) -> FileLock:
+        private(self.path.parent)
+        return FileLock(str(self.path.with_suffix(".lock")), timeout=3)
 
     def _load(self) -> dict[str, dict]:
         if not self.path.is_file():
@@ -336,7 +402,7 @@ class SkillStore:
             )
             data = dict(ordered[: self.max_skills])
         private(self.path.parent)
-        tmp = self.path.with_suffix(".tmp")
+        tmp = self.path.with_name(f"skills.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf8")
         os.chmod(tmp, 0o600)
         os.replace(tmp, self.path)
@@ -345,7 +411,8 @@ class SkillStore:
         key, slots = parse_goal_template(goal)
         if not key:
             return None
-        data = self._load()
+        with self._lock():
+            data = self._load()
         entry = data.get(key)
         if not isinstance(entry, dict) or not entry.get("steps"):
             return None
@@ -365,32 +432,35 @@ class SkillStore:
         key, _ = parse_goal_template(goal)
         if not key:
             return
-        data = self._load()
-        existing = data.get(key, {})
-        data[key] = {
-            "goal_sample": goal,
-            "steps": compiled_steps,
-            "terminal_package": terminal_package or "",
-            "terminal_anchors": _page_anchors(terminal_items, limit=4),
-            "requires_live_read": needs_live_read(goal),
-            "hits": existing.get("hits", 0),
-            "consecutive_misses": 0,
-            "updated_at": round(time.time()),
-            "last_used": round(time.time()),
-        }
-        self._save(data)
+        with self._lock():
+            data = self._load()
+            existing = data.get(key, {})
+            data[key] = {
+                "template": key,
+                "steps": compiled_steps,
+                "terminal_package": terminal_package or "",
+                "terminal_anchors": _page_anchors(terminal_items, limit=4),
+                "requires_live_read": needs_live_read(goal),
+                "hits": existing.get("hits", 0),
+                "consecutive_misses": 0,
+                "updated_at": round(time.time()),
+                "last_used": round(time.time()),
+            }
+            self._save(data)
 
     def mark_hit(self, key: str) -> None:
-        data = self._load()
-        if key in data:
-            data[key]["hits"] = int(data[key].get("hits", 0)) + 1
-            data[key]["consecutive_misses"] = 0
-            data[key]["last_used"] = round(time.time())
-            self._save(data)
+        with self._lock():
+            data = self._load()
+            if key in data:
+                data[key]["hits"] = int(data[key].get("hits", 0)) + 1
+                data[key]["consecutive_misses"] = 0
+                data[key]["last_used"] = round(time.time())
+                self._save(data)
 
     def mark_miss(self, key: str) -> None:
-        data = self._load()
-        if key in data:
-            data[key]["consecutive_misses"] = int(data[key].get("consecutive_misses", 0)) + 1
-            data[key]["last_used"] = round(time.time())
-            self._save(data)
+        with self._lock():
+            data = self._load()
+            if key in data:
+                data[key]["consecutive_misses"] = int(data[key].get("consecutive_misses", 0)) + 1
+                data[key]["last_used"] = round(time.time())
+                self._save(data)

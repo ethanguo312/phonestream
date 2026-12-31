@@ -151,5 +151,6 @@ yellow_extra_terms = []
 enabled = true
 record = true
 replay = true
+allow_sensitive_packages = false
 max_skills = 200
 step_timeout_ms = 1800

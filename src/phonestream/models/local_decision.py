@@ -68,8 +68,21 @@ def resolve_os_query(goal, adb, package=""):
         m_lvl = re.search(r"^\s*level:\s*(\d+)\s*$", out, re.M)
         if not m_lvl:
             return None
-        level = int(m_lvl.group(1))
-        charging = bool(re.search(r"^\s*(?:AC|USB|Wireless)\s+powered:\s*true\s*$", out, re.M))
+        raw_level = int(m_lvl.group(1))
+        m_scale = re.search(r"^\s*scale:\s*(\d+)\s*$", out, re.M)
+        scale = int(m_scale.group(1)) if m_scale else 100
+        if scale <= 0:
+            return None
+        level = max(0, min(100, round(raw_level * 100 / scale)))
+        m_status = re.search(r"^\s*status:\s*(\d+)\s*$", out, re.M)
+        if m_status:
+            # Android BatteryManager: 2=CHARGING, 5=FULL
+            status_code = int(m_status.group(1))
+            charging = status_code == 2
+        else:
+            charging = bool(
+                re.search(r"^\s*(?:AC|USB|Wireless)\s+powered:\s*true\s*$", out, re.M)
+            )
         summary = f"当前电量 {level}%" + ("（充电中）" if charging else "")
         return {
             "kind": "finish",

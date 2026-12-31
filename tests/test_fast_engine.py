@@ -118,7 +118,7 @@ def test_session_records_and_replays_skill_with_guardrail_and_live_read(monkeypa
     cold = cli.execute("run", goal="进入入口页")
     assert cold["status"] == "completed"
     assert cold["model_calls"]["vision"] == 2
-    assert (tmp_path / "skills.json").is_file()
+    assert list(tmp_path.rglob("skills.json"))
 
     # Warm run: pure navigation replays with 0 VLM calls!
     screen_step["n"] = 0
@@ -129,11 +129,92 @@ def test_session_records_and_replays_skill_with_guardrail_and_live_read(monkeypa
     assert warm["model_calls"]["vision"] == 0
     predict_mock.assert_not_awaited()
 
+    # P1: Replay false-success check — if screen fails to reach terminal anchor/progress, hand off!
+    screen_step["n"] = 0
+    device.backend.act.side_effect = None  # screen never progresses to "目标页详情"
+    predict_mock.side_effect = [{"kind": "finish", "text": "vlm_healed"}]
+    healed = cli.execute("run", goal="进入入口页")
+    assert healed["status"] == "completed"
+    assert healed["summary"] == "vlm_healed"
+    assert healed["model_calls"]["vision"] == 1
+
     # Guardrail invariant: if a red keyword appears on replay, it STILL blocks!
     screen_step["n"] = 0
     monkeypatch.setattr(ocr, "read", lambda _img: [dict(text="入口 立即支付", bounds=[40, 200, 160, 260])])
     blocked = cli.execute("run", goal="进入入口页", auto_confirm=True)
     assert blocked["status"] == "paused_takeover"
+
+
+def test_resolve_step_rejects_conflicting_text_with_shared_id_and_checks_anchors():
+    # P1: shared RecyclerView resource-id must NOT click "乙方" when selector wants "丙方"!
+    step = {
+        "kind": "tap",
+        "selector": {
+            "id": "com.app:id/row_title",
+            "text": "丙方",
+            "desc": "",
+            "rel_point": [0.5, 0.5],
+        },
+        "anchor_only": False,
+        "page_anchors": ["联系人"],
+    }
+    wrong_items = [dict(text="乙方", id="com.app:id/row_title", bounds=[40, 380, 360, 440])]
+    assert resolve_step(step, wrong_items, (400, 800), []) is None
+
+    # P1: type and swipe require page_anchors match before executing.
+    type_step = {
+        "kind": "type",
+        "text": "{slot0}",
+        "page_anchors": ["搜索框"],
+    }
+    assert resolve_step(type_step, [dict(text="错误页", bounds=[0, 0, 100, 40])], (400, 800), ["耳机"]) is None
+    assert resolve_step(type_step, [dict(text="搜索框", bounds=[0, 0, 100, 40])], (400, 800), ["耳机"]) == {
+        "kind": "type",
+        "text": "耳机",
+    }
+    # P1: unparameterized literal type text is never compiled into skills.
+    assert compile_step({"kind": "type", "text": "机密输入"}, "com.app", [], (400, 800), []) is None
+
+
+def test_read_only_blocks_mutations_and_strict_no_act_blocks_deeplink(monkeypatch, tmp_path):
+    monkeypatch.setattr(store, "STATE", tmp_path)
+    config = load(tmp_path / "empty")
+    device = Mock()
+    device.adb.serial = "fake"
+    device.adb.shell.return_value = ""
+    device.focus.return_value = "com.example.app"
+    image = Image.new("RGB", (400, 800), "white")
+    device.frame.return_value = image
+    monkeypatch.setattr(cli, "load", lambda: config)
+    monkeypatch.setattr(cli, "Adb", lambda _: device.adb)
+    monkeypatch.setattr(cli, "Device", lambda *args: device)
+    monkeypatch.setattr(cli, "root_for", lambda _: tmp_path)
+    monkeypatch.setattr(
+        "phonestream.transport.device.FrameDiffWatcher.wait", lambda *a: (image, True)
+    )
+    monkeypatch.setattr(ocr, "read", lambda _img: [dict(text="详情页", bounds=[20, 20, 120, 60])])
+
+    # P1: "进入详情页，只读，不要修改" must reject `type` even though it has navigation verb "进入".
+    monkeypatch.setattr(client, "predict", AsyncMock(return_value={"kind": "type", "text": "修改"}))
+    res = cli.execute("run", goal="进入详情页，只读，不要修改", max_steps=1)
+    assert res["status"] == "paused_takeover"
+    device.backend.act.assert_not_called()
+
+    # P1: "微信查看最近消息，禁止任何操作" must NOT launch WeChat via DeepLink!
+    monkeypatch.setattr(client, "predict", AsyncMock(return_value={"kind": "finish", "text": "ok"}))
+    res2 = cli.execute("run", goal="微信查看最近消息，禁止任何操作", max_steps=1)
+    assert res2["status"] == "completed"
+    assert res2["route_breakdown"]["deeplink"] == 0
+
+
+def test_battery_uses_scale_and_charging_status():
+    adb = Mock()
+    adb.shell.return_value = "  level: 120\n  scale: 200\n  status: 4\n  USB powered: true\n"
+    bat = local_decision.resolve_os_query("现在电量多少", adb)
+    assert bat is not None
+    assert bat["data"]["battery_level"] == 60
+    assert bat["data"]["charging"] is False
+    assert bat["text"] == "当前电量 60%"
 
 
 def test_scale_nodes_and_tree_reader_a11y_fast_path():

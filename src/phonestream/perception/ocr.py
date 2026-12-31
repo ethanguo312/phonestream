@@ -138,18 +138,7 @@ def _read_macos_vision(image: Image.Image, width: int, height: int) -> list[dict
     except ImportError:
         pool_ctx = nullcontext()
 
-    short_edge = min(width, height)
-    if short_edge > 540:
-        from PIL import Image as _PILImage
-
-        scale = 540.0 / short_edge
-        ocr_image = image.resize(
-            (max(1, round(width * scale)), max(1, round(height * scale))),
-            _PILImage.Resampling.BILINEAR,
-        )
-    else:
-        ocr_image = image
-    bitmap = _encode_bitmap(ocr_image)
+    bitmap = _encode_bitmap(image)
 
     with pool_ctx:
         try:

@@ -158,6 +158,12 @@ class AsyncSessionManager:
                 adb = Adb(device)
                 with FileLock(str(root_for(adb.serial) / "control.lock"), timeout=0):
                     controls = Controls(Device(adb, config["general"]["transport"]), config)
+                    if not config["general"].get("enable_a11y_daemon", True) and getattr(
+                        controls.device, "a11y", None
+                    ) is not None:
+                        controls.device.a11y.close()
+                        controls.device.a11y = None
+                        controls.reader.a11y = None
                     run.device = controls.device
                     if options.get("touch_takeover"):
                         watcher = TouchTakeoverWatcher(adb, bus)

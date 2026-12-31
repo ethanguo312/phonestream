@@ -176,15 +176,41 @@ critical_action = "confirm"
     monkeypatch.setattr(
         ocr, "read", Mock(return_value=[dict(text="立即支付", bounds=[20, 700, 200, 750])])
     )
-    paused = cli.execute("tap-text", text="立即支付")
-    assert paused["status"] == "paused_confirm"
-    assert "立即支付" in paused["takeover_reason"]
+    # P0 invariant: fresh call with auto_confirm=True MUST STILL pause, never bypass critical!
+    fresh_auto = cli.execute("tap-text", text="立即支付", auto_confirm=True)
+    assert fresh_auto["status"] == "paused_confirm"
+    assert "立即支付" in fresh_auto["takeover_reason"]
     device.backend.act.assert_not_called()
 
-    # Explicitly resuming with --auto-confirm executes the pending critical tap.
-    resumed = cli.execute("resume", session_id=paused["session_id"], auto_confirm=True)
+    otp_auto = cli.execute("type", text="482910", auto_confirm=True)
+    assert otp_auto["status"] == "paused_confirm"
+    device.backend.act.assert_not_called()
+
+    # Explicitly resuming the paused critical session with --auto-confirm executes once.
+    resumed = cli.execute("resume", session_id=fresh_auto["session_id"], auto_confirm=True)
     assert resumed["status"] == "completed"
     device.backend.act.assert_called_once()
+
+
+def test_password_node_and_desc_never_bypass_guard():
+    # P1: password node with empty text must STILL trigger critical red on type/tap!
+    pwd_items = [dict(text="", bounds=[20, 100, 200, 150], password=True)]
+    strict_v = classify_detail({"kind": "type", "text": "hello"}, pwd_items)
+    assert strict_v.risk == "red" and strict_v.reason == "password_field"
+
+    trusted = GuardPolicy.from_config({"guard": {"mode": "trusted"}})
+    assert classify_detail({"kind": "type", "text": "hello"}, pwd_items, policy=trusted).risk == "red"
+    assert (
+        classify_detail({"kind": "tap", "points": [100, 120]}, pwd_items, policy=trusted).risk
+        == "red"
+    )
+
+    # P1: desc containing critical payment text must also be scanned.
+    desc_items = [dict(text="", desc="立即支付", bounds=[20, 700, 200, 750])]
+    assert (
+        classify_detail({"kind": "tap", "points": [100, 720]}, desc_items, policy=trusted).risk
+        == "red"
+    )
 
 
 def test_package_overrides_can_tighten_bank_apps_while_trusting_wechat(monkeypatch, tmp_path):

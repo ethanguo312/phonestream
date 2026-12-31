@@ -162,7 +162,7 @@ class FrameDiffWatcher:
         stable = 0
         start = time.monotonic()
         needed = 4 if after_action else 2
-        fast_floor = min(min_settle, 0.30)
+        fast_floor = min(min_settle, 0.45)
         while time.monotonic() < end:
             time.sleep(0.05)
             frame = stream.frame()
@@ -180,7 +180,7 @@ class FrameDiffWatcher:
             if not after_action and stable >= needed:
                 return frame, True
             if after_action and (
-                (changed and stable >= 3 and delta < 0.15 and elapsed >= fast_floor)
+                (changed and stable >= 4 and delta < 0.15 and elapsed >= fast_floor)
                 or (stable >= needed and elapsed >= min_settle + (0.0 if changed else 0.1))
             ):
                 return frame, True

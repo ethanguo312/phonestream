@@ -21,13 +21,14 @@ public final class A11yServer {
     private static final int FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES = 1;
     private static final int MAX_DEPTH = 48;
     private static final int MAX_NODES = 600;
+    private static final int MAX_LINE_LEN = 4096;
+    private static final int SOCKET_TIMEOUT_MS = 15_000;
     private static final long IDLE_TIMEOUT_MS = 90_000L;
 
     private static final AtomicLong EVENT_SEQ = new AtomicLong(0);
     private static final AtomicLong LAST_EVENT_MS = new AtomicLong(0);
     private static final AtomicLong LAST_REQUEST_MS = new AtomicLong(System.currentTimeMillis());
     private static final Object EVENT_LOCK = new Object();
-    private static volatile String lastWindowPkg = "";
 
     private static Object uiAutomation;
     private static Method mGetRoot;
@@ -93,7 +94,6 @@ public final class A11yServer {
                 if (client == null) {
                     continue;
                 }
-                LAST_REQUEST_MS.set(System.currentTimeMillis());
                 Thread worker = new Thread(() -> handleClient(client, expectedToken), "ps-a11y-client");
                 worker.setDaemon(true);
                 worker.start();
@@ -125,11 +125,8 @@ public final class A11yServer {
         Constructor<?> ctor = cUi.getConstructor(Class.forName("android.os.Looper"), cIConn);
         uiAutomation = ctor.newInstance(looper, conn);
 
-        try {
-            cUi.getMethod("connect", int.class).invoke(uiAutomation, FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
-        } catch (Throwable ignored) {
-            cUi.getMethod("connect").invoke(uiAutomation);
-        }
+        // Require FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES (1) so we never disable user services.
+        cUi.getMethod("connect", int.class).invoke(uiAutomation, FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
 
         // Request interactive windows and full content retrieval if available.
         try {
@@ -171,15 +168,6 @@ public final class A11yServer {
                                 int type = (Integer) mEventType.invoke(mArgs[0]);
                                 // TYPE_WINDOW_STATE_CHANGED (32), TYPE_WINDOW_CONTENT_CHANGED (2048), TYPE_VIEW_SCROLLED (4096)
                                 if (type == 32 || type == 2048 || type == 4096) {
-                                    if (type == 32) {
-                                        Object pkg = mEventPkg.invoke(mArgs[0]);
-                                        if (pkg != null) {
-                                            String s = pkg.toString();
-                                            if (!s.isEmpty()) {
-                                                lastWindowPkg = s;
-                                            }
-                                        }
-                                    }
                                     LAST_EVENT_MS.set(System.currentTimeMillis());
                                     EVENT_SEQ.incrementAndGet();
                                     synchronized (EVENT_LOCK) {
@@ -227,15 +215,15 @@ public final class A11yServer {
     private static void handleClient(Object client, byte[] expectedToken) {
         try {
             Class<?> cSock = client.getClass();
-            BufferedReader in = new BufferedReader(
-                new InputStreamReader((java.io.InputStream) cSock.getMethod("getInputStream").invoke(client), StandardCharsets.UTF_8)
-            );
+            try {
+                cSock.getMethod("setSoTimeout", int.class).invoke(client, SOCKET_TIMEOUT_MS);
+            } catch (Throwable ignored) {}
+            java.io.InputStream rawIn = (java.io.InputStream) cSock.getMethod("getInputStream").invoke(client);
             BufferedWriter out = new BufferedWriter(
                 new OutputStreamWriter((java.io.OutputStream) cSock.getMethod("getOutputStream").invoke(client), StandardCharsets.UTF_8)
             );
             String line;
-            while ((line = in.readLine()) != null) {
-                LAST_REQUEST_MS.set(System.currentTimeMillis());
+            while ((line = readBoundedLine(rawIn, MAX_LINE_LEN)) != null) {
                 String resp = dispatch(line, expectedToken);
                 out.write(resp);
                 out.write('\n');
@@ -245,6 +233,23 @@ public final class A11yServer {
         } finally {
             try { client.getClass().getMethod("close").invoke(client); } catch (Throwable ignored) {}
         }
+    }
+
+    private static String readBoundedLine(java.io.InputStream in, int maxLen) throws Exception {
+        java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream(128);
+        int b;
+        while ((b = in.read()) != -1) {
+            if (b == '\n') {
+                return buf.toString("UTF-8");
+            }
+            if (b != '\r') {
+                if (buf.size() >= maxLen) {
+                    throw new java.io.IOException("Line too long");
+                }
+                buf.write(b);
+            }
+        }
+        return buf.size() > 0 ? buf.toString("UTF-8") : null;
     }
 
     private static String dispatch(String line, byte[] expectedToken) {
@@ -257,6 +262,7 @@ public final class A11yServer {
         if (!MessageDigest.isEqual(given, expectedToken)) {
             return "{\"ok\":false,\"error\":\"unauthorized\"}";
         }
+        LAST_REQUEST_MS.set(System.currentTimeMillis());
         String cmd = parts[1];
         try {
             if ("ping".equals(cmd)) {
@@ -298,21 +304,14 @@ public final class A11yServer {
             @SuppressWarnings("unchecked")
             List<Object> windows = (List<Object>) mGetWindows.invoke(uiAutomation);
             if (windows != null) {
-                Object fallback = null;
                 for (Object w : windows) {
                     if (w == null) continue;
                     int type = (Integer) mWinGetType.invoke(w);
                     if (type != 1) continue; // TYPE_APPLICATION
-                    Object r = mWinGetRoot.invoke(w);
-                    if (r == null) continue;
                     if ((Boolean) mWinIsActive.invoke(w)) {
-                        return r;
-                    }
-                    if (fallback == null) {
-                        fallback = r;
+                        return mWinGetRoot.invoke(w);
                     }
                 }
-                return fallback;
             }
         }
         return null;
@@ -331,7 +330,7 @@ public final class A11yServer {
                 }
             }
         } catch (Throwable ignored) {}
-        return lastWindowPkg;
+        return "";
     }
 
     private static String waitChange(long afterSeq, long timeoutMs, long settleMs) throws Exception {
@@ -402,7 +401,7 @@ public final class A11yServer {
 
     private static String dumpJsonWithChanged(boolean changed) throws Exception {
         Object root = getActiveRoot();
-        String pkg = lastWindowPkg;
+        String pkg = "";
         StringBuilder sb = new StringBuilder(4096);
         sb.append("{\"ok\":true,\"changed\":").append(changed ? "true" : "false");
         sb.append(",\"seq\":").append(EVENT_SEQ.get());

@@ -131,7 +131,17 @@ class Controls:
         if "Error" in output or "Exception" in output:
             raise RuntimeError("Android did not resolve intent")
 
-    def apply(self, action, image, items, goal, confirm, package=None):
+    def apply(
+        self,
+        action,
+        image,
+        items,
+        goal,
+        confirm,
+        package=None,
+        *,
+        critical_confirmed=False,
+    ):
         policy = self.guard_policy(package)
         verdict = classify_detail(action, items, goal, policy=policy)
         self.last_verdict = verdict
@@ -141,7 +151,9 @@ class Controls:
                 and verdict.reason != "takeover"
                 and verdict.level == "critical"
             ):
-                if not confirm:
+                # P0 invariant: critical confirmation is strictly one-shot and bound to
+                # an already-paused session/frame; fresh --auto-confirm never bypasses it.
+                if not critical_confirmed:
                     return "paused_confirm"
             else:
                 return "paused_takeover"
@@ -150,7 +162,15 @@ class Controls:
         self.inject(action, image)
         return "completed"
 
-    def primitive(self, sid, action, confirm=False, expected=None):
+    def primitive(
+        self,
+        sid,
+        action,
+        confirm=False,
+        expected=None,
+        *,
+        critical_confirmed=False,
+    ):
         image = self.device.frame()
         kind = action["kind"]
         result = {
@@ -198,9 +218,23 @@ class Controls:
                 digest = hashlib.sha256(image.tobytes()).hexdigest()
                 if expected and digest != expected:
                     confirm = False
-                result["status"] = self.apply(action, image, items, "", confirm, package=package)
+                    critical_confirmed = False
+                result["status"] = self.apply(
+                    action,
+                    image,
+                    items,
+                    "",
+                    confirm,
+                    package=package,
+                    critical_confirmed=critical_confirmed,
+                )
                 if result["status"] != "completed":
                     result["digest"] = digest
+                    result["critical_pending"] = bool(
+                        self.last_verdict
+                        and self.last_verdict.risk == "red"
+                        and self.last_verdict.level == "critical"
+                    )
                     result["screenshots"] = [snapshot(sid, image)]
                     base_reason = (
                         "Manual action required"

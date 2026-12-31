@@ -212,7 +212,7 @@ def validate_guard(config):
 
 def validate_skills(config):
     skills = config["skills"]
-    for key in ("enabled", "record", "replay"):
+    for key in ("enabled", "record", "replay", "allow_sensitive_packages"):
         if type(skills[key]) is not bool:
             raise ValueError(f"skills.{key} must be true or false")
     if type(skills["max_skills"]) is not int or not 1 <= skills["max_skills"] <= 2000:

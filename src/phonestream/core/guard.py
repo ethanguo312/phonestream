@@ -245,19 +245,67 @@ def _items_for_target(action, items, pad):
                 and bounds[0] - pad <= x <= bounds[2] + pad
                 and bounds[1] - pad <= y <= bounds[3] + pad
             ):
-                hits.append(item["text"])
+                if item.get("text"):
+                    hits.append(item["text"])
+                if item.get("desc") and item["desc"] != item.get("text"):
+                    hits.append(item["desc"])
         return hits
     if kind in {"tap-text", "tap-visual"}:
         target = action.get("text", "")
         if not target:
             return []
         target_low = target.casefold()
-        return [
-            item["text"]
-            for item in items
-            if item.get("text") and (item["text"].casefold() == target_low or target_low in item["text"].casefold())
-        ]
+        hits = []
+        for item in items:
+            t = item.get("text") or ""
+            d = item.get("desc") or ""
+            if (t and (t.casefold() == target_low or target_low in t.casefold())) or (
+                d and (d.casefold() == target_low or target_low in d.casefold())
+            ):
+                if t:
+                    hits.append(t)
+                if d and d != t:
+                    hits.append(d)
+        return hits
     return []
+
+
+def _item_strings(items):
+    out = []
+    for item in items:
+        t = item.get("text") or ""
+        d = item.get("desc") or ""
+        if t:
+            out.append(t)
+        if d and d != t:
+            out.append(d)
+    return out
+
+
+def _has_password_hit(action, items, policy):
+    if policy.red_level == "none":
+        return False
+    pwd_items = [item for item in items if item.get("password")]
+    if not pwd_items:
+        return False
+    kind = action["kind"]
+    if policy.match_scope == "screen" or kind == "type":
+        return True
+    if kind == "tap":
+        points = action.get("points")
+        if isinstance(points, (list, tuple)) and len(points) == 2:
+            x, y = points
+            pad = policy.target_padding_px
+            for item in pwd_items:
+                b = item.get("bounds")
+                if (
+                    isinstance(b, (list, tuple))
+                    and len(b) == 4
+                    and b[0] - pad <= x <= b[2] + pad
+                    and b[1] - pad <= y <= b[3] + pad
+                ):
+                    return True
+    return False
 
 
 def _collect_fields(action, items, goal, policy):
@@ -266,7 +314,7 @@ def _collect_fields(action, items, goal, policy):
         return [
             goal if policy.check_goal_red else "",
             json.dumps(action, ensure_ascii=False),
-            *(i["text"] for i in items),
+            *_item_strings(items),
         ]
     fields = [goal] if (policy.check_goal_red and goal) else []
     for key in ("label", "text"):
@@ -274,9 +322,9 @@ def _collect_fields(action, items, goal, policy):
         if isinstance(val, str) and val:
             fields.append(val)
     if kind == "observe":
-        fields.extend(i["text"] for i in items)
+        fields.extend(_item_strings(items))
     elif kind == "swipe" and policy.block_passive_red:
-        fields.extend(i["text"] for i in items)
+        fields.extend(_item_strings(items))
     elif kind in {"tap", "tap-text", "tap-visual"}:
         fields.extend(_items_for_target(action, items, policy.target_padding_px))
     return fields
@@ -333,6 +381,8 @@ def classify_detail(action, items, goal="", *, policy=None):
         and re.fullmatch(r"\d{4,8}", normalize(action.get("text", "")))
     ):
         return GuardVerdict("red", "critical", "otp_typing", "otp_digits")
+    if _has_password_hit(action, items, policy):
+        return GuardVerdict("red", "critical", "password_field", "password_field")
 
     fields = _collect_fields(action, items, goal, policy)
     text = normalize(" ".join(f for f in fields if f))
@@ -350,7 +400,7 @@ def classify_detail(action, items, goal="", *, policy=None):
         and items
     ):
         screen_text = _mask_terms(
-            normalize(" ".join(i["text"] for i in items)), policy.red_ignore_terms
+            normalize(" ".join(_item_strings(items))), policy.red_ignore_terms
         )
         cred_hit = _first_match(screen_text, CREDENTIAL_PROMPT)
         if cred_hit:
@@ -362,7 +412,8 @@ def classify_detail(action, items, goal="", *, policy=None):
                 cred_hit = still
             return GuardVerdict("red", "critical", "credential_prompt", cred_hit)
 
-    if policy.block_empty_ocr and kind in {"tap", "swipe", "type"} and not items:
+    non_empty_items = [i for i in items if (i.get("text") or i.get("desc"))]
+    if policy.block_empty_ocr and kind in {"tap", "swipe", "type"} and not non_empty_items:
         return GuardVerdict("red", "red", "empty_ocr", "empty_ocr")
 
     if red_verdict and red_verdict.risk == "yellow":
