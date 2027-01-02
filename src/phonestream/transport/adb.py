@@ -20,6 +20,24 @@ class Adb:
             serial = found[0]
         self.serial = serial
         self.command = ["adb", "-s", serial]
+        self._hw_serial = None
+
+    def hardware_serial(self):
+        if self._hw_serial is not None:
+            return self._hw_serial
+        if ":" in self.serial or "._adb-tls-connect." in self.serial or self.serial.startswith("adb-"):
+            try:
+                hw = self.shell("getprop", "ro.serialno", timeout=3).strip()
+            except Exception:
+                hw = ""
+            self._hw_serial = hw or self.serial
+        else:
+            self._hw_serial = self.serial
+        return self._hw_serial
+
+    def device_ids(self):
+        hw = self.hardware_serial()
+        return (self.serial,) if hw == self.serial else (self.serial, hw)
 
     def run(self, *args, timeout=8):
         result = subprocess.run([*self.command, *args], capture_output=True, timeout=timeout)

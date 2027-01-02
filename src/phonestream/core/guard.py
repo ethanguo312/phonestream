@@ -176,8 +176,15 @@ class GuardPolicy:
         raw = config["guard"]
         trusted_devices = raw.get("trusted_devices") or []
         if trusted_devices:
-            if not isinstance(serial, str) or not any(
-                fnmatchcase(serial, pattern) for pattern in trusted_devices
+            candidates = (
+                [serial]
+                if isinstance(serial, str)
+                else [s for s in serial if isinstance(s, str)]
+                if isinstance(serial, (tuple, list, set, frozenset))
+                else []
+            )
+            if not any(
+                fnmatchcase(s, pattern) for s in candidates for pattern in trusted_devices
             ):
                 return STRICT_POLICY
         merged = {k: v for k, v in raw.items() if k not in {"trusted_devices", "package_overrides"}}

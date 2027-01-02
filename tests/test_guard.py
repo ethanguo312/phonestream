@@ -213,6 +213,24 @@ def test_password_node_and_desc_never_bypass_guard():
     )
 
 
+def test_wireless_adb_matches_trusted_devices_via_hardware_serial(monkeypatch):
+    from phonestream.transport.adb import Adb
+
+    adb = Adb("192.0.2.10:39655")
+    monkeypatch.setattr(
+        adb, "shell", lambda *args, **kw: "HW_TRUSTED_1" if args == ("getprop", "ro.serialno") else ""
+    )
+    cfg = {"guard": {"mode": "trusted", "trusted_devices": ["HW_TRUSTED_1"]}}
+    assert adb.device_ids() == ("192.0.2.10:39655", "HW_TRUSTED_1")
+    assert GuardPolicy.from_config(cfg, serial=adb.device_ids()).mode == "trusted"
+
+    other = Adb("192.0.2.99:41234")
+    monkeypatch.setattr(
+        other, "shell", lambda *args, **kw: "OTHER_HW" if args == ("getprop", "ro.serialno") else ""
+    )
+    assert GuardPolicy.from_config(cfg, serial=other.device_ids()).mode == "strict"
+
+
 def test_package_overrides_can_tighten_bank_apps_while_trusting_wechat(monkeypatch, tmp_path):
     _, cfg = _setup_rig(
         monkeypatch,

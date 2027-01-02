@@ -8,6 +8,7 @@ from phonestream.perception import ocr
 from phonestream.perception.tree import UiTreeReader
 from phonestream.router.policy import Privacy
 from phonestream.transport.a11y import A11yClient
+from phonestream.transport.adb import Adb
 from phonestream.transport.device import FrameDiffWatcher, SessionImeManager
 
 from .guard import GuardPolicy, classify_detail
@@ -35,7 +36,11 @@ class Controls:
         self._component_cache = {}
 
     def guard_policy(self, package=None):
-        serial = getattr(self.adb, "serial", None)
+        serial = (
+            self.adb.device_ids()
+            if isinstance(self.adb, Adb) and self.config.get("guard", {}).get("trusted_devices")
+            else getattr(self.adb, "serial", None)
+        )
         return GuardPolicy.from_config(self.config, serial=serial, package=package)
 
     def tree(self, image, timeout=6):

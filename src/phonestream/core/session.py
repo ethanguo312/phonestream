@@ -16,6 +16,7 @@ from phonestream.router.dynamic import DynamicRouter
 from phonestream.router.policy import Privacy, Router
 from phonestream.router.registry import DeepLinkRegistry
 from phonestream.transport.a11y import A11yClient, scale_nodes
+from phonestream.transport.adb import Adb
 from phonestream.transport.device import FrameDiffWatcher
 
 from .events import ControlEvent, EventBus
@@ -104,7 +105,12 @@ class Session:
         self._last_used_a11y = False
         self._previous = previous
         self.skills_cfg = config.get("skills", {})
-        serial = getattr(getattr(self.device, "adb", None), "serial", None)
+        adb = getattr(self.device, "adb", None)
+        serial = (
+            adb.hardware_serial()
+            if isinstance(adb, Adb)
+            else getattr(adb, "serial", None)
+        )
         self.skill_store = (
             SkillStore(
                 max_skills=self.skills_cfg.get("max_skills", 200),
@@ -148,9 +154,14 @@ class Session:
         client = getattr(self.device, "a11y", None)
         return client if isinstance(client, A11yClient) else None
 
+    def _device_serials(self):
+        adb = getattr(self.device, "adb", None)
+        if isinstance(adb, Adb) and self.config.get("guard", {}).get("trusted_devices"):
+            return adb.device_ids()
+        return getattr(adb, "serial", None)
+
     def guard_policy(self, package=None):
-        serial = getattr(getattr(self.device, "adb", None), "serial", None)
-        return GuardPolicy.from_config(self.config, serial=serial, package=package)
+        return GuardPolicy.from_config(self.config, serial=self._device_serials(), package=package)
 
     def _read_policy(self):
         query = local_decision.is_query(self.goal)
@@ -534,7 +545,7 @@ class Session:
                 candidates,
                 image,
                 calls=self.model_calls,
-                serial=getattr(self.device.adb, "serial", None),
+                serial=self._device_serials(),
             )
             if action:
                 if not conflicts(action):
