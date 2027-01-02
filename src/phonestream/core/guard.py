@@ -32,6 +32,12 @@ CREDENTIAL_PROMPT = re.compile(
     r"pass(?:word|code|key)|verificationcode|onetimecode|otp|securitycode|enterpin"
 )
 
+# Passive multi-device online banners (e.g. WeChat top bar "Mac已登录" / "Windows已登录")
+# are informational status labels, not interactive login prompts.
+PASSIVE_LOGIN_BANNER = re.compile(
+    r"(?:mac|windows|ipad|watch|手表|平板|电脑|桌面)(?:微信)?已登录"
+)
+
 YELLOW = re.compile(
     r"发送|(?<!或)发消息|发给|转发|发布|分享|删除|移除|清空|卸载|修改设置|(?<![已未])(?:开启|关闭)|切换|启用|禁用|提交|保存|确认|确定|send|share|delete|remove|submit|publish|enable|disable|turnon|turnoff|save|confirm"
 )
@@ -170,7 +176,9 @@ class GuardPolicy:
         raw = config["guard"]
         trusted_devices = raw.get("trusted_devices") or []
         if trusted_devices:
-            if not isinstance(serial, str) or serial not in trusted_devices:
+            if not isinstance(serial, str) or not any(
+                fnmatchcase(serial, pattern) for pattern in trusted_devices
+            ):
                 return STRICT_POLICY
         merged = {k: v for k, v in raw.items() if k not in {"trusted_devices", "package_overrides"}}
         for key in _LIST_KEYS:
@@ -386,7 +394,7 @@ def classify_detail(action, items, goal="", *, policy=None):
 
     fields = _collect_fields(action, items, goal, policy)
     text = normalize(" ".join(f for f in fields if f))
-    red_text = _mask_terms(text, policy.red_ignore_terms)
+    red_text = PASSIVE_LOGIN_BANNER.sub(" ", _mask_terms(text, policy.red_ignore_terms))
 
     red_verdict = _check_red(red_text, policy)
     if red_verdict and red_verdict.risk == "red":

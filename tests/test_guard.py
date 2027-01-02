@@ -345,3 +345,42 @@ profile = "laya"
         )
     )
     assert action["kind"] == "tap"
+
+
+def test_trusted_devices_glob_matches_rotating_wireless_adb_port(tmp_path):
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        """
+[guard]
+mode = "trusted"
+trusted_devices = ["192.168.1.50:*", "adb-device123-*"]
+""",
+        encoding="utf8",
+    )
+    cfg = load(cfg_path)
+    assert GuardPolicy.from_config(cfg, serial="192.168.1.50:39655").mode == "trusted"
+    assert (
+        GuardPolicy.from_config(
+            cfg, serial="adb-device123-abc._adb-tls-connect._tcp"
+        ).mode
+        == "trusted"
+    )
+    assert GuardPolicy.from_config(cfg, serial="192.168.1.99:39655").mode == "strict"
+
+
+def test_passive_login_banner_does_not_false_positive_in_strict_mode():
+    # Passive WeChat top bar ("Mac已登录" / "Windows微信已登录") should not trip red_keyword: 登录
+    banner_items = [
+        dict(text="Mac已登录", bounds=[20, 140, 220, 180]),
+        dict(text="微信(12)", bounds=[20, 60, 160, 100]),
+    ]
+    assert classify({"kind": "tap", "points": [100, 300]}, banner_items) == "green"
+
+    win_items = [dict(text="Windows微信已登录", bounds=[20, 140, 260, 180])]
+    assert classify({"kind": "tap", "points": [100, 300]}, win_items) == "green"
+
+    # Real login prompt MUST still trigger red in strict mode
+    login_items = [dict(text="登录微信", bounds=[20, 500, 220, 560])]
+    verdict = classify_detail({"kind": "tap", "points": [100, 530]}, login_items)
+    assert verdict.risk == "red" and verdict.reason == "red_keyword" and verdict.matched == "登录"
+
